@@ -1,0 +1,25 @@
+# ---- build output of ESP-IDF ----
+build/
+build_*/
+build_stale_*/
+
+# ---- component manager output: reproducible from dependencies.lock ----
+managed_components/
+
+# ---- generated configuration (sdkconfig.defaults is tracked instead) ----
+sdkconfig
+sdkconfig.old
+
+# ---- debug logs, serial captures and scratch files ----
+*.log
+monitor_*.txt
+*.exit
+__pycache__/
+*.pyc
+_restore_tmp/
+
+# ---- large font sources: kept locally / on the SD card, not needed to build ----
+static/
+NotoSansCJKsc-Regular
+SourceHanSansSC-Normal.otf
+SourceHanSansSC-Regular.otf

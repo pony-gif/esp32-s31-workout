@@ -1,0 +1,11 @@
+version: "1.0.0"
+description: GT911 touch driver for the 4.3" 800x480 RGB module of the ESP32-S31-Korvo board (own I2C device, optional own reset/recovery through the RST and INT pins it is given)
+
+targets:
+  - esp32s31
+
+dependencies:
+  idf: ">=5.2"
+  esp_lcd_touch:
+    public: true
+    version: "^1.2.0"
