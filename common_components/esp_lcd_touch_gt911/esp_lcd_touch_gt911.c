@@ -1957,43 +1957,29 @@ static esp_err_t gt911_hw_reset(gt911_driver_data_t *drv)
     /* The controller loads its panel config from flash in this window. */
     vTaskDelay(pdMS_TO_TICKS(drv->reset_release_ms));
 
-    /* Hold the level for one more instant, then hand INT back as an input with a
-     * weak pull-down. INT doubles as the I2C address strap while RST is released
-     * (low -> 0x5D, high -> 0x14): a floating pad lets the controller re-latch the
-     * other address whenever it resets itself, and on this module only the INT-low
-     * (0x5D) strap makes the touch engine scan. Holding INT low with the internal
-     * pull-down keeps that strap latched without any board rework.
-     *
-     * gpio_set_direction()/gpio_set_pull_mode() are used instead of gpio_config()
-     * here: configuring a pin as an input right after it was configured as an
-     * output makes the GPIO driver log "conflict found for GPIO[n]" (the pin is
-     * reserved by this driver itself, so the warning is a false alarm). */
+    /* Hold the level for one more instant, then hand INT back as the input it is in
+     * normal operation. gpio_set_direction()/gpio_set_pull_mode() are used instead of
+     * gpio_config() here: configuring a pin as an input right after it was configured as
+     * an output makes the GPIO driver log "conflict found for GPIO[n]" (the pin is reserved
+     * by this driver itself, so the warning is a false alarm), and the pad ends up in the
+     * same state the gpio_config() call produced: input enabled, output disabled, no pull. */
     ESP_GOTO_ON_ERROR(gpio_set_level(drv->int_gpio_num, drv->strap_level), release_pins, TAG,
                       "holding INT failed");
     ESP_GOTO_ON_ERROR(gpio_set_direction(drv->int_gpio_num, GPIO_MODE_INPUT), release_pins, TAG,
                       "configuring INT as an input failed");
-    /* Not every high-numbered GPIO supports an internal pull-down. A missing bias
-     * must not fail the whole bring-up: warn, leave the pad floating and let the
-     * board be fixed with an external 47-100 kOhm pull-down instead. */
-    {
-        const esp_err_t pull_ret = gpio_set_pull_mode(drv->int_gpio_num, GPIO_PULLDOWN_ONLY);
-        if (pull_ret != ESP_OK) {
-            ESP_LOGW(TAG, "INT GPIO%d has no internal pull-down (%s): left floating, fit an external "
-                          "47-100 kOhm pull-down to hold the 0x5D strap",
-                     (int)drv->int_gpio_num, esp_err_to_name(pull_ret));
-            (void)gpio_set_pull_mode(drv->int_gpio_num, GPIO_FLOATING);
-        }
-    }
+    ESP_GOTO_ON_ERROR(gpio_set_pull_mode(drv->int_gpio_num, GPIO_FLOATING), release_pins, TAG,
+                      "releasing the pull of INT failed");
     vTaskDelay(pdMS_TO_TICKS(GT911_INT_SETTLE_MS));
 
     {
-        const int int_level = gpio_get_level(drv->int_gpio_num);
-        ESP_LOGI(TAG, "cold reset done (INT GPIO%d drove %d while RST was released, pad now reads %d with pull-down)",
-                 (int)drv->int_gpio_num, (int)drv->strap_level, int_level);
-        if (int_level != drv->strap_level) {
-            ESP_LOGW(TAG, "INT reads %d while the controller latched its address at level %d: the pull-down "
-                          "holds INT low, which matches only the 0x5D strap - use the INT-low candidate",
-                     int_level, (int)drv->strap_level);
+        const int floating = gpio_get_level(drv->int_gpio_num);
+        ESP_LOGI(TAG, "cold reset done (INT GPIO%d drove %d while RST was released, the pad now floats at %d)",
+                 (int)drv->int_gpio_num, (int)drv->strap_level, floating);
+        if (floating != drv->strap_level) {
+            ESP_LOGW(TAG, "INT floats at %d while the controller latched its address at level %d: nothing holds "
+                          "this line at the strap level, so a reset of the controller re-latches the other "
+                          "address (this driver probes for it, a pull on the line is the cleaner fix)",
+                     floating, (int)drv->strap_level);
         }
     }
 
@@ -2017,20 +2003,19 @@ release_pins:
      * The label above is what makes this true on the failure path as well: a step
      * that failed after RST had already been configured as an output used to return
      * with the pad still driving push-pull high, i.e. in exactly the state this
-     * patch exists to avoid. INT (GPIO60) is handed back as an input with the weak
-     * pull-down, so the 0x5D strap stays latched in normal operation; doing that
-     * before INT was ever driven is a no-op. */
+     * patch exists to avoid. INT (GPIO60) is handed back floating, which is the
+     * state normal operation leaves it in (the controller drives that line); doing
+     * that before INT was ever driven is a no-op. */
     (void)gpio_set_direction(drv->rst_gpio_num, GPIO_MODE_INPUT);
     (void)gpio_set_pull_mode(drv->rst_gpio_num, GPIO_PULLUP_ONLY);
     (void)gpio_set_direction(drv->int_gpio_num, GPIO_MODE_INPUT);
-    (void)gpio_set_pull_mode(drv->int_gpio_num, GPIO_PULLDOWN_ONLY);
+    (void)gpio_set_pull_mode(drv->int_gpio_num, GPIO_FLOATING);
     vTaskDelay(pdMS_TO_TICKS(1));   /* let the pull settle before it is read back */
 
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "RST GPIO%d held high by pull-up (level %d), INT GPIO%d held low by pull-down (level %d): "
-                      "the 0x5D strap stays latched",
-                 (int)drv->rst_gpio_num, gpio_get_level(drv->rst_gpio_num),
-                 (int)drv->int_gpio_num, gpio_get_level(drv->int_gpio_num));
+        ESP_LOGI(TAG, "RST GPIO%d left held high by its pull-up (level %d), INT GPIO%d floating: nothing drives "
+                      "that pad push-pull, so the BOOT key and the programmer keep it shared",
+                 (int)drv->rst_gpio_num, gpio_get_level(drv->rst_gpio_num), (int)drv->int_gpio_num);
     } else {
         ESP_LOGW(TAG, "RST GPIO%d left held high by its pull-up after the failed step above (%s), level %d",
                  (int)drv->rst_gpio_num, esp_err_to_name(ret), gpio_get_level(drv->rst_gpio_num));
