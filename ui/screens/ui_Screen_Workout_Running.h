@@ -1,0 +1,42 @@
+/* ui_Screen_Workout_Running.h —— 页面 B 训练中（第 1 段新增，SquareLine 命名风格） */
+#ifndef _UI_SCREEN_WORKOUT_RUNNING_H
+#define _UI_SCREEN_WORKOUT_RUNNING_H
+
+#include <stdint.h>
+#include "../ui.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+extern lv_obj_t * ui_Screen_Workout_Running;
+extern lv_obj_t * ui_Running_Canvas;
+extern lv_obj_t * ui_Running_Mode_Value;
+extern lv_obj_t * ui_Running_Phase_Value;
+extern lv_obj_t * ui_Running_Reps_Value;
+extern lv_obj_t * ui_Running_Score_Value;
+extern lv_obj_t * ui_Running_Score_Range;
+extern lv_obj_t * ui_Running_Score_Align;
+extern lv_obj_t * ui_Running_Score_Stable;
+extern lv_obj_t * ui_Running_Time_Value;
+extern lv_obj_t * ui_Running_Hold_Value;
+extern lv_obj_t * ui_Running_Pass_Value;
+extern lv_obj_t * ui_Running_Error_Label;
+extern lv_obj_t * ui_Running_Status_Label;
+extern lv_obj_t * ui_Running_Btn_Pause;
+extern lv_obj_t * ui_Running_Btn_End;
+
+void ui_event_Screen_Workout_Running(lv_event_t * e);
+void ui_Screen_Workout_Running_screen_init(void);
+void ui_Screen_Workout_Running_screen_destroy(void);
+
+/* 画布缓冲由本模块申请/释放，供 ui_workout.c 合成视频与骨架。
+ * stride 是 LVGL 计算的行字节数（可能大于 宽*2），直接写缓冲时必须按它换行。 */
+uint8_t *ui_Screen_Workout_Running_get_canvas_buf(void);
+uint32_t ui_Screen_Workout_Running_get_canvas_stride(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _UI_SCREEN_WORKOUT_RUNNING_H */

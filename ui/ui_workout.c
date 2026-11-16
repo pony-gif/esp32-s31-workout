@@ -1,0 +1,1167 @@
+/*
+ * ui_workout.c —— 健身三页运行时（第 1 段）
+ *
+ * 线程规则（见 app_contract.md）：
+ *   - 所有 lv_* 调用只发生在 ui_task（esp_lvgl_adapter 的 LVGL 线程）：
+ *     页面 *_screen_init() 由 ui_init() 在该线程调用；本文件的 lv_timer
+ *     回调也在该线程；handle_command() 只由 lv_timer 回调调用。
+ *   - mock 任务只生成数据并投递 app_events，绝不触碰任何 LVGL 对象。
+ *   - ADC 按键回调运行在按键任务，只调用 ui_workout_dispatch() 投递事件。
+ *
+ * 【第 2 段替换点】删除/替换本文件末尾的 mock_task 即可接入真实评估结果；
+ * 只要继续投递 EVT_FRAME_READY（pose_frame_t*）与 EVT_POSTURE_WARN /
+ * EVT_REP_COUNTED（eval_result_t*），页面代码与 diff 逻辑都不需要改。
+ */
+#include "ui_workout.h"
+
+#include "ui.h"
+#include "ui_strings.h"
+#include "screens/ui_Screen_Workout_Select.h"
+#include "screens/ui_Screen_Workout_Running.h"
+#include "screens/ui_Screen_Workout_Result.h"
+
+#include "app_config.h"
+#include "app_events.h"
+#include "mock_pose_source.h"
+#include "pose_eval.h"
+#include "pose_model.h"
+#include "pose_source.h"
+
+#include <string.h>
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "bsp/button.h"
+#include "iot_button.h"
+
+static const char *TAG = "ui_workout";
+
+/* 事件泵单次 drain 上限。 */
+static const uint32_t DRAIN_MAX_EVENTS = 32u;
+
+/* 双缓冲：生产者任务交替写入，保证 UI 读取时指针内容不会被当场覆盖。
+ * frame 是数据源原始帧，filtered 是滤波后供 UI 画骨架的帧，
+ * eval 是真实 pose_eval 管线的输出。 */
+typedef struct {
+    pose_frame_t  frame;
+    pose_frame_t  filtered;
+    eval_result_t eval;
+} ui_workout_packet_t;
+static ui_workout_packet_t s_packets[2];
+static uint8_t s_packet_toggle;
+
+static app_event_bus_t *s_bus;
+static mock_pose_source_t s_mock;
+static pose_eval_t s_eval;
+static uint8_t s_height_user_set;
+static uint8_t s_scale_warn_logged;
+static uint8_t s_source_logged;
+
+/* 视频与骨架的配对双缓冲：生产者从其中一个取帧并在同一块内存上推理，
+ * 投递 EVT_FRAME_READY 时把索引放进 value；UI 直接显示同一帧并叠加该帧
+ * 的原始关键点。这样画面和骨架严格同帧，不会因推理耗时而错位。 */
+#define UI_NO_FRAME_IDX             (0xFFu)
+static uint8_t *s_pose_frames[2];
+static uint8_t  s_pose_toggle;              /* 生产者本轮写入的索引 */
+static volatile uint8_t  s_display_idx;     /* UI 当前显示的索引 */
+static volatile uint16_t s_frame_w[2];
+static volatile uint16_t s_frame_h[2];
+
+static pose_frame_t s_last_frame;
+static uint8_t s_has_frame;
+static uint8_t s_video_logged;
+static uint32_t s_video_frame_count;
+static int16_t s_map_x[APP_CFG_UI_CANVAS_W_PX];
+static int16_t s_map_y[APP_CFG_UI_CANVAS_H_PX];
+static int32_t s_view_x0, s_view_y0, s_view_w, s_view_h;
+static int32_t s_src_w, s_src_h;
+static uint8_t s_video_map_ready;
+
+/* 画布直写：所有像素都写进这块缓冲，最后只 invalidate 一次，
+ * 避免 lv_canvas_set_px() 每个像素都触发一次重绘导致的闪烁。 */
+static uint8_t  *s_draw_buf;
+static uint32_t  s_draw_stride;
+
+/* 运动页自绘视频时关掉工厂主屏预览渲染，离开时恢复。 */
+static uint8_t s_preview_off;
+
+/* 模型运行状态（生产者写、UI 读；都是单值标量，volatile 足够）。 */
+static volatile uint8_t  s_model_ready;
+static volatile uint32_t s_model_ok_cnt;
+static volatile uint32_t s_model_none_cnt;
+static volatile float    s_last_box_score;
+static volatile uint8_t  s_last_valid_kp;
+static volatile uint32_t s_last_infer_ms;
+static ui_state_t s_state;
+static ui_workout_result_t s_result;
+static lv_timer_t *s_timer;
+static TaskHandle_t s_mock_task;
+static volatile uint8_t s_mock_running;
+static volatile uint8_t s_paused;
+static volatile uint8_t s_on_running_page;
+static uint32_t s_height_cm = APP_CFG_UI_HEIGHT_DEFAULT_CM;
+static int32_t  s_mode = WORKOUT_SQUAT;
+
+/* 刷新统计：每秒打印一次，供论文的「无效重绘」对照实验使用。
+ * 同时统计视频取帧成功/失败与骨架事件数，实机一眼定位链路断点。 */
+static uint32_t s_canvas_redraws;
+static uint32_t s_label_updates;
+static uint32_t s_last_log_tick;
+static uint32_t s_last_status_tick;   /* 状态栏 1 s 刷新节拍，与串口日志解耦 */
+static uint32_t s_video_ok;
+static uint32_t s_video_fail;
+static uint32_t s_frame_events;
+
+/* ---------------------------------------------------------------- helpers */
+
+/* 排版统一入口：全部文案为英文小写，使用工程原有 Lato ASCII 字库
+ * （正文/强调 lv_font_montserrat_24、标题 lv_font_montserrat_32），不依赖任何 SquareLine 字库。 */
+static void ui_workout_style_text(lv_obj_t *lab, const lv_font_t *font, uint32_t color)
+{
+    lv_obj_set_style_text_font(lab, font, 0);
+    lv_obj_set_style_text_color(lab, lv_color_hex(color), 0);
+}
+
+void ui_workout_skin_screen(lv_obj_t *screen)
+{
+    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(APP_CFG_UI_SKIN_BG), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    /* 咖啡机资源已完全移除：用 LVGL 原生竖向渐变，不依赖任何图片资源。 */
+    lv_obj_set_style_bg_grad_color(screen, lv_color_hex(APP_CFG_UI_SKIN_GRAD), 0);
+    lv_obj_set_style_bg_grad_dir(screen, LV_GRAD_DIR_VER, 0);
+}
+
+lv_obj_t *ui_workout_make_panel(lv_obj_t *parent, int32_t x, int32_t y,
+                                int32_t w, int32_t h)
+{
+    lv_obj_t *panel = lv_obj_create(parent);
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_pos(panel, x, y);
+    lv_obj_set_size(panel, w, h);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(APP_CFG_UI_SKIN_PANEL), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(panel, APP_CFG_UI_SKIN_RADIUS, 0);
+    lv_obj_set_style_border_width(panel, 1, 0);
+    lv_obj_set_style_border_color(panel, lv_color_hex(APP_CFG_UI_SKIN_BORDER), 0);
+    lv_obj_set_style_border_opa(panel, 120, 0);
+    lv_obj_set_style_pad_all(panel, 0, 0);
+    return panel;
+}
+
+lv_obj_t *ui_workout_make_label(lv_obj_t *parent, const char *text,
+                                int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    lv_obj_t *lab = lv_label_create(parent);
+    lv_label_set_text(lab, text);
+    lv_obj_set_pos(lab, x, y);
+    lv_obj_set_size(lab, w, h);
+    ui_workout_style_text(lab, &lv_font_montserrat_24, APP_CFG_UI_SKIN_TEXT);
+    return lab;
+}
+
+lv_obj_t *ui_workout_make_title(lv_obj_t *parent, const char *text,
+                                int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    lv_obj_t *lab = ui_workout_make_label(parent, text, x, y, w, h);
+    lv_obj_set_style_text_font(lab, &lv_font_montserrat_32, 0);
+    return lab;
+}
+
+lv_obj_t *ui_workout_make_button(lv_obj_t *parent, const char *text,
+                                 int32_t x, int32_t y, int32_t w, int32_t h,
+                                 lv_event_cb_t cb)
+{
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_radius(btn, APP_CFG_UI_SKIN_RADIUS, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(APP_CFG_UI_SKIN_PANEL), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(btn, 2, 0);
+    lv_obj_set_style_border_color(btn, lv_color_hex(APP_CFG_UI_SKIN_BORDER), 0);
+    lv_obj_set_style_shadow_width(btn, 10, 0);
+    lv_obj_set_style_shadow_color(btn, lv_color_hex(0x000000u), 0);
+    lv_obj_set_style_shadow_opa(btn, 100, 0);
+    /* 按下反馈沿用咖啡机组件的做法：改背景与描边。 */
+    lv_obj_set_style_bg_color(btn, lv_color_hex(APP_CFG_UI_SKIN_ACCENT_DARK), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(btn, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lab = lv_label_create(btn);
+    lv_label_set_text(lab, text);
+    lv_obj_set_align(lab, LV_ALIGN_CENTER);
+    ui_workout_style_text(lab, &lv_font_montserrat_24, APP_CFG_UI_SKIN_TEXT);
+    return btn;
+}
+
+lv_obj_t *ui_workout_make_cta(lv_obj_t *parent, const char *text,
+                              int32_t x, int32_t y, int32_t w, int32_t h,
+                              lv_event_cb_t cb)
+{
+    lv_obj_t *btn = ui_workout_make_button(parent, text, x, y, w, h, cb);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
+    lv_obj_set_style_border_color(btn, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
+    lv_obj_set_style_border_width(btn, 3, 0);
+    lv_obj_set_style_radius(btn, APP_CFG_UI_SKIN_RADIUS_LG, 0);
+    lv_obj_set_style_shadow_color(btn, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
+    lv_obj_set_style_shadow_opa(btn, 110, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(APP_CFG_UI_SKIN_ACCENT_DARK), LV_STATE_PRESSED);
+    lv_obj_t *lab = lv_obj_get_child(btn, 0);
+    if (lab != NULL) {
+        /* 主 CTA 用加粗 24px，呼应咖啡机圆形 CTA 上的强调字。 */
+        lv_obj_set_style_text_font(lab, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(lab, lv_color_hex(APP_CFG_UI_SKIN_HEADER), 0);
+    }
+    return btn;
+}
+
+/* ------------------------------------- 画布直写（不再逐像素 invalidate） */
+
+/* 0xRRGGBB -> RGB565，与 LVGL 的 LV_COLOR_FORMAT_RGB565 布局一致。 */
+static inline uint16_t ui_rgb565(uint32_t rgb888)
+{
+    return (uint16_t)(((rgb888 >> 8) & 0xF800u) |
+                      ((rgb888 >> 5) & 0x07E0u) |
+                      ((rgb888 >> 3) & 0x001Fu));
+}
+
+static inline void ui_px(int32_t x, int32_t y, uint16_t color)
+{
+    if (s_draw_buf == NULL || s_draw_stride == 0u || x < 0 || y < 0 ||
+        x >= (int32_t)APP_CFG_UI_CANVAS_W_PX || y >= (int32_t)APP_CFG_UI_CANVAS_H_PX) {
+        return;
+    }
+    ((uint16_t *)(s_draw_buf + (size_t)y * s_draw_stride))[x] = color;
+}
+
+static void ui_draw_dot(int32_t cx, int32_t cy, uint16_t color)
+{
+    const int32_t r = (int32_t)APP_CFG_UI_DOT_RADIUS_PX;
+    for (int32_t dy = -r; dy <= r; ++dy) {
+        for (int32_t dx = -r; dx <= r; ++dx) {
+            if (dx * dx + dy * dy <= r * r) {
+                ui_px(cx + dx, cy + dy, color);
+            }
+        }
+    }
+}
+
+/* Bresenham 直线，用线宽常量做简单加粗。 */
+static void ui_draw_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t color)
+{
+    int32_t dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
+    int32_t sx = (x0 < x1) ? 1 : -1;
+    int32_t dy = -((y1 > y0) ? (y1 - y0) : (y0 - y1));
+    int32_t sy = (y0 < y1) ? 1 : -1;
+    int32_t err = dx + dy;
+    const int32_t half = (int32_t)APP_CFG_UI_LINE_WIDTH_PX / 2;
+    for (;;) {
+        for (int32_t oy = -half; oy <= half; ++oy) {
+            ui_px(x0, y0 + oy, color);
+        }
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        const int32_t e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+/* 官方 SKELETON 的 12 段，与 app_types.h 的枚举注释一一对应。 */
+static const uint8_t SKELETON[12][2] = {
+    { 5, 7 }, { 7, 9 }, { 6, 8 }, { 8, 10 }, { 5, 6 }, { 5, 11 },
+    { 6, 12 }, { 11, 12 }, { 11, 13 }, { 13, 15 }, { 12, 14 }, { 14, 16 }
+};
+#define SKELETON_COUNT (sizeof(SKELETON) / sizeof(SKELETON[0]))
+
+static uint16_t ui_bone_color(uint8_t a)
+{
+    /* 左侧关键点为奇数索引 5/7/9/11/13/15，右侧为偶数 6/8/10/12/14/16。 */
+    if (a == 5u || a == 6u || a == 11u || a == 12u) {
+        return ui_rgb565(APP_CFG_UI_COLOR_MID);
+    }
+    return (a % 2u == 1u) ? ui_rgb565(APP_CFG_UI_COLOR_LEFT)
+                          : ui_rgb565(APP_CFG_UI_COLOR_RIGHT);
+}
+
+/* --------------------------------------------- 视频 + 骨架共用坐标变换 */
+
+/*
+ * 摄像头实际输出由 pose_source_try_frame() 运行时给出（本机是 240x240，
+ * 不是契约里写的 QVGA 320x240）。视频按这套等比变换缩放进 400x300 画布，
+ * 骨架的 17 个点用同一变换映射，两者才会严格叠在一起。
+ * 1024 定点计算并预生成查表，避免每个像素做浮点除法。
+ */
+static void ui_video_update_map(int32_t sw, int32_t sh)
+{
+    const int32_t cw = (int32_t)APP_CFG_UI_CANVAS_W_PX;
+    const int32_t ch = (int32_t)APP_CFG_UI_CANVAS_H_PX;
+    const int32_t scale_x = (cw * 1024) / sw;
+    const int32_t scale_y = (ch * 1024) / sh;
+    const int32_t scale = (scale_x < scale_y) ? scale_x : scale_y;
+    int32_t dw = (sw * scale) >> 10;
+    int32_t dh = (sh * scale) >> 10;
+    if (dw > cw) { dw = cw; }
+    if (dh > ch) { dh = ch; }
+    if (dw < 1) { dw = 1; }
+    if (dh < 1) { dh = 1; }
+
+    s_view_x0 = (cw - dw) / 2;
+    s_view_y0 = (ch - dh) / 2;
+    s_view_w = dw;
+    s_view_h = dh;
+    s_src_w = sw;
+    s_src_h = sh;
+
+    for (int32_t x = 0; x < cw; ++x) {
+        const int32_t rel = x - s_view_x0;
+        s_map_x[x] = (rel >= 0 && rel < dw) ? (int16_t)((rel * sw) / dw) : (int16_t)-1;
+    }
+    for (int32_t y = 0; y < ch; ++y) {
+        const int32_t rel = y - s_view_y0;
+        s_map_y[y] = (rel >= 0 && rel < dh) ? (int16_t)((rel * sh) / dh) : (int16_t)-1;
+    }
+    s_video_map_ready = 1u;
+}
+
+/* 骨架坐标（原图像素）映射到画布，含 letterbox 偏移。 */
+static int16_t ui_map_x(float x)
+{
+    int32_t v = (s_video_map_ready == 0u)
+                    ? (int32_t)(x * (float)APP_CFG_UI_CANVAS_W_PX / (float)APP_CFG_IMG_W_PX)
+                    : s_view_x0 + (int32_t)(x * (float)s_view_w / (float)s_src_w);
+    if (v < 0) { v = 0; }
+    if (v >= (int32_t)APP_CFG_UI_CANVAS_W_PX) { v = (int32_t)APP_CFG_UI_CANVAS_W_PX - 1; }
+    return (int16_t)v;
+}
+static int16_t ui_map_y(float y)
+{
+    int32_t v = (s_video_map_ready == 0u)
+                    ? (int32_t)(y * (float)APP_CFG_UI_CANVAS_H_PX / (float)APP_CFG_IMG_H_PX)
+                    : s_view_y0 + (int32_t)(y * (float)s_view_h / (float)s_src_h);
+    if (v < 0) { v = 0; }
+    if (v >= (int32_t)APP_CFG_UI_CANVAS_H_PX) { v = (int32_t)APP_CFG_UI_CANVAS_H_PX - 1; }
+    return (int16_t)v;
+}
+
+/* 单遍写完整画布：有效区取视频像素，letterbox 留边直接写底色。
+ * 不再「先 fill_bg 再覆盖」，避免两阶段写入被 LVGL flush 撞见产生闪烁。 */
+static void ui_video_blit(const uint8_t *frame, int32_t sw)
+{
+    const uint16_t bg = ui_rgb565(APP_CFG_UI_COLOR_BG);
+    const int32_t cw = (int32_t)APP_CFG_UI_CANVAS_W_PX;
+    const int32_t ch = (int32_t)APP_CFG_UI_CANVAS_H_PX;
+    for (int32_t y = 0; y < ch; ++y) {
+        uint16_t *dst = (uint16_t *)(s_draw_buf + (size_t)y * s_draw_stride);
+        const int16_t sy = s_map_y[y];
+        const uint16_t *src = (sy >= 0 && s_video_map_ready != 0u)
+                                  ? (const uint16_t *)frame + (size_t)sy * (size_t)sw
+                                  : NULL;
+        for (int32_t x = 0; x < cw; ++x) {
+            const int16_t sx = s_map_x[x];
+            if (src == NULL || sx < 0) {
+                dst[x] = bg;
+                continue;
+            }
+            uint16_t px = src[sx];
+#if APP_CFG_UI_VIDEO_SWAP_RGB565
+            px = (uint16_t)((px >> 8) | (px << 8));
+#endif
+            dst[x] = px;
+        }
+    }
+}
+
+static void ui_canvas_clear(void)
+{
+    const uint16_t bg = ui_rgb565(APP_CFG_UI_COLOR_BG);
+    const int32_t cw = (int32_t)APP_CFG_UI_CANVAS_W_PX;
+    const int32_t ch = (int32_t)APP_CFG_UI_CANVAS_H_PX;
+    for (int32_t y = 0; y < ch; ++y) {
+        uint16_t *dst = (uint16_t *)(s_draw_buf + (size_t)y * s_draw_stride);
+        for (int32_t x = 0; x < cw; ++x) {
+            dst[x] = bg;
+        }
+    }
+}
+
+/* 在视频背景上叠加骨架：全部直写缓冲，最后只 invalidate 一次。 */
+static void ui_workout_draw_pose(const pose_frame_t *frame)
+{
+    int16_t xs[APP_KP_COUNT];
+    int16_t ys[APP_KP_COUNT];
+    uint8_t valid[APP_KP_COUNT];
+    for (uint32_t i = 0u; i < APP_KP_COUNT; ++i) {
+        /* 官方 valid() 约定：x>0 && y>0，无效点跳过。 */
+        valid[i] = (frame->kp[i].x > 0.0f && frame->kp[i].y > 0.0f &&
+                    frame->kp[i].score >= APP_CFG_KP_SCORE_MIN) ? 1u : 0u;
+        xs[i] = ui_map_x(frame->kp[i].x);
+        ys[i] = ui_map_y(frame->kp[i].y);
+    }
+    for (uint32_t i = 0u; i < SKELETON_COUNT; ++i) {
+        const uint8_t a = SKELETON[i][0];
+        const uint8_t b = SKELETON[i][1];
+        if (valid[a] != 0u && valid[b] != 0u) {
+            ui_draw_line(xs[a], ys[a], xs[b], ys[b], ui_bone_color(a));
+        }
+    }
+    for (uint32_t i = 0u; i < APP_KP_COUNT; ++i) {
+        if (valid[i] != 0u) {
+            ui_draw_dot(xs[i], ys[i], ui_bone_color((uint8_t)i));
+        }
+        s_state.kp_x[i] = xs[i];
+        s_state.kp_y[i] = ys[i];
+        s_state.kp_valid[i] = valid[i];
+    }
+    s_state.frame_id = frame->frame_id;
+}
+
+/* 事件泵缓存最新骨架：传进来的是模型/数据源的**原始帧**，
+ * 不再经过 5 帧滑动平均，避免骨架比画面滞后半秒。 */
+void ui_workout_render_frame(const pose_frame_t *frame)
+{
+    if (frame == NULL) {
+        return;
+    }
+    s_last_frame = *frame;
+    s_has_frame = 1u;
+}
+
+/* 每帧合成：用事件带来的配对帧（与骨架严格同一帧）-> 单遍写画布 ->
+ * 叠加骨架 -> 一次 invalidate。没有配对帧时退化为纯色背景。 */
+static void ui_render_video_and_pose(void)
+{
+    lv_obj_t *canvas = ui_Running_Canvas;
+    uint8_t *buf = ui_Screen_Workout_Running_get_canvas_buf();
+    const uint32_t stride = ui_Screen_Workout_Running_get_canvas_stride();
+    if (canvas == NULL || buf == NULL || stride == 0u) {
+        return;
+    }
+    s_draw_buf = buf;
+    s_draw_stride = stride;
+
+    const uint8_t idx = s_display_idx;
+    uint8_t have_video = 0u;
+    if (idx < 2u && s_pose_frames[idx] != NULL &&
+        s_frame_w[idx] > 0u && s_frame_h[idx] > 0u) {
+        const int32_t sw = (int32_t)s_frame_w[idx];
+        const int32_t sh = (int32_t)s_frame_h[idx];
+        if (s_video_map_ready == 0u || sw != s_src_w || sh != s_src_h) {
+            ui_video_update_map(sw, sh);
+        }
+        ui_video_blit(s_pose_frames[idx], sw);
+        have_video = 1u;
+    } else {
+        ui_canvas_clear();
+    }
+    if (have_video != 0u) { s_video_ok++; } else { s_video_fail++; }
+
+    if (s_has_frame != 0u) {
+        ui_workout_draw_pose(&s_last_frame);
+    }
+    /* 只让画布区域失效，绝不整屏 invalidate。 */
+    lv_obj_invalidate(canvas);
+    s_canvas_redraws++;
+
+    /* 只在「有帧 / 无帧」状态切换时打一条，绝不刷屏。 */
+    const uint8_t state = (have_video != 0u) ? 1u : 2u;
+    if (s_video_logged != state) {
+        s_video_logged = state;
+        ESP_LOGI(TAG, "canvas preview: %s src=%ux%u view=%ux%u+%d,%d canvas=%ux%u "
+                      "stride=%u frame=%u",
+                 (have_video != 0u) ? "camera + pose (same frame)" : "no camera frame (plain background)",
+                 (unsigned)s_src_w, (unsigned)s_src_h,
+                 (unsigned)s_view_w, (unsigned)s_view_h, (int)s_view_x0, (int)s_view_y0,
+                 (unsigned)APP_CFG_UI_CANVAS_W_PX, (unsigned)APP_CFG_UI_CANVAS_H_PX,
+                 (unsigned)stride, (unsigned)s_video_frame_count);
+    }
+}
+
+/* ------------------------------------------------------- 文本 diff 刷新 */
+
+static const char *ui_phase_text(int32_t phase)
+{
+    switch (phase) {
+    case POSE_PHASE_READY:            return UI_STR_PHASE_READY;
+    case POSE_PHASE_DESCEND_OR_FLEX:  return UI_STR_PHASE_DESCEND;
+    case POSE_PHASE_BOTTOM:           return UI_STR_PHASE_BOTTOM;
+    case POSE_PHASE_ASCEND_OR_EXTEND: return UI_STR_PHASE_ASCEND;
+    case POSE_PHASE_COMPLETE:         return UI_STR_PHASE_COMPLETE;
+    case POSE_PHASE_HOLD:             return UI_STR_PHASE_HOLD;
+    default:                          return UI_STR_PHASE_READY;
+    }
+}
+
+static const char *ui_mode_text(int32_t mode)
+{
+    switch (mode) {
+    case WORKOUT_SQUAT:  return UI_STR_SQUAT;
+    case WORKOUT_PUSHUP: return UI_STR_PUSHUP;
+    case WORKOUT_PLANK:  return UI_STR_PLANK;
+    default:             return UI_STR_SQUAT;
+    }
+}
+
+/* 9 类错误按优先级从高到低，同屏只显示 1 条。 */
+static const char *ui_error_text(pose_error_t mask)
+{
+    if ((mask & POSE_ERR_KEYPOINT_LOST) != 0u)   return UI_STR_ERR_KEYPOINT_LOST;
+    if ((mask & POSE_ERR_CAMERA_OFFSET) != 0u)   return UI_STR_ERR_CAMERA_OFFSET;
+    if ((mask & POSE_ERR_KNEE_VALGUS) != 0u)     return UI_STR_ERR_KNEE_VALGUS;
+    if ((mask & POSE_ERR_SAG) != 0u)             return UI_STR_ERR_SAG;
+    if ((mask & POSE_ERR_HIP_RAISE) != 0u)       return UI_STR_ERR_HIP_RAISE;
+    if ((mask & POSE_ERR_TRUNK_LEAN) != 0u)      return UI_STR_ERR_TRUNK_LEAN;
+    if ((mask & POSE_ERR_RANGE_SHORT) != 0u)     return UI_STR_ERR_RANGE_SHORT;
+    if ((mask & POSE_ERR_ASYMMETRY) != 0u)       return UI_STR_ERR_ASYMMETRY;
+    if ((mask & POSE_ERR_ARM_ABDUCTION) != 0u)   return UI_STR_ERR_ARM_ABDUCTION;
+    return UI_STR_NO_ERROR;
+}
+
+static void ui_update_label_if_changed(lv_obj_t *label, const char *fmt, uint32_t value)
+{
+    if (label == NULL) {
+        return;
+    }
+    lv_label_set_text_fmt(label, fmt, (unsigned)value);
+    s_label_updates++;
+}
+
+static void ui_accumulate_result(const eval_result_t *r)
+{
+    s_result.sample_count++;
+    s_result.total_reps = r->rep_count;
+    s_result.sum_overall += r->score_overall;
+    s_result.sum_range += r->score_range;
+    s_result.sum_alignment += r->score_alignment;
+    s_result.sum_stability += r->score_stability;
+    for (uint32_t i = 0u; i < 9u; ++i) {
+        if ((r->error_mask & (1u << i)) != 0u) {
+            s_result.err_count[i]++;
+        }
+    }
+    if (r->mode == WORKOUT_PLANK) {
+        s_result.plank_sample_count++;
+        s_result.plank_pass_sum += (uint32_t)(r->pass_ratio * 100.0f);
+        if (r->hold_ms > s_result.plank_best_hold_ms) {
+            s_result.plank_best_hold_ms = r->hold_ms;
+        }
+    }
+}
+
+void ui_workout_render_eval(const eval_result_t *r)
+{
+    if (r == NULL) {
+        return;
+    }
+    ui_accumulate_result(r);
+
+    if (r->mode != s_state.mode) {
+        s_state.mode = r->mode;
+        lv_label_set_text(ui_Running_Mode_Value, ui_mode_text(r->mode));
+        s_label_updates++;
+    }
+    if (r->phase != s_state.phase) {
+        s_state.phase = r->phase;
+        lv_label_set_text(ui_Running_Phase_Value, ui_phase_text(r->phase));
+        s_label_updates++;
+    }
+    if (r->rep_count != s_state.rep_count) {
+        s_state.rep_count = r->rep_count;
+        ui_update_label_if_changed(ui_Running_Reps_Value, UI_STR_FMT_INT, r->rep_count);
+    }
+    if (r->score_overall != s_state.score_overall) {
+        s_state.score_overall = r->score_overall;
+        ui_update_label_if_changed(ui_Running_Score_Value, UI_STR_FMT_SCORE, r->score_overall);
+    }
+    if (r->score_range != s_state.score_range) {
+        s_state.score_range = r->score_range;
+        ui_update_label_if_changed(ui_Running_Score_Range, UI_STR_FMT_SCORE, r->score_range);
+    }
+    if (r->score_alignment != s_state.score_alignment) {
+        s_state.score_alignment = r->score_alignment;
+        ui_update_label_if_changed(ui_Running_Score_Align, UI_STR_FMT_SCORE, r->score_alignment);
+    }
+    if (r->score_stability != s_state.score_stability) {
+        s_state.score_stability = r->score_stability;
+        ui_update_label_if_changed(ui_Running_Score_Stable, UI_STR_FMT_SCORE, r->score_stability);
+    }
+    if (r->hold_ms != s_state.hold_ms) {
+        s_state.hold_ms = r->hold_ms;
+        ui_update_label_if_changed(ui_Running_Hold_Value, UI_STR_FMT_MS, r->hold_ms);
+    }
+    const uint32_t pass_pct = (uint32_t)(r->pass_ratio * 100.0f);
+    const uint32_t old_pct = (uint32_t)(s_state.pass_ratio * 100.0f);
+    if (pass_pct != old_pct) {
+        s_state.pass_ratio = r->pass_ratio;
+        ui_update_label_if_changed(ui_Running_Pass_Value, UI_STR_FMT_PERCENT, pass_pct);
+    }
+    if (r->error_mask != s_state.error_mask) {
+        s_state.error_mask = r->error_mask;
+        lv_label_set_text(ui_Running_Error_Label, ui_error_text(r->error_mask));
+        s_label_updates++;
+    }
+    if (r->low_confidence != s_state.low_confidence) {
+        s_state.low_confidence = r->low_confidence;
+        if (r->low_confidence != 0u) {
+            lv_label_set_text(ui_Running_Error_Label, UI_STR_LOW_CONF);
+            s_label_updates++;
+        }
+    }
+}
+
+/* ------------------------------------------------------------ 结果页 */
+
+static uint32_t ui_avg(uint32_t sum)
+{
+    return (s_result.sample_count == 0u) ? 0u : (sum / s_result.sample_count);
+}
+
+static void ui_refresh_result_page(void)
+{
+    uint32_t err_total = 0u;
+    for (uint32_t i = 0u; i < 9u; ++i) {
+        err_total += s_result.err_count[i];
+    }
+    const uint32_t plank_pass = (s_result.plank_sample_count == 0u)
+                                    ? 0u : (s_result.plank_pass_sum / s_result.plank_sample_count);
+    ui_update_label_if_changed(ui_Result_Total_Value, UI_STR_FMT_INT, s_result.total_reps);
+    ui_update_label_if_changed(ui_Result_Avg_Value, UI_STR_FMT_SCORE, ui_avg(s_result.sum_overall));
+    ui_update_label_if_changed(ui_Result_Avg_Range, UI_STR_FMT_SCORE, ui_avg(s_result.sum_range));
+    ui_update_label_if_changed(ui_Result_Avg_Align, UI_STR_FMT_SCORE, ui_avg(s_result.sum_alignment));
+    ui_update_label_if_changed(ui_Result_Avg_Stable, UI_STR_FMT_SCORE, ui_avg(s_result.sum_stability));
+    ui_update_label_if_changed(ui_Result_Errors_Value, UI_STR_FMT_INT, err_total);
+    ui_update_label_if_changed(ui_Result_Plank_Pass, UI_STR_FMT_PERCENT, plank_pass);
+    ui_update_label_if_changed(ui_Result_Plank_Best, UI_STR_FMT_MS, s_result.plank_best_hold_ms);
+}
+
+/* ------------------------------------------------------------ 页面 A */
+
+uint32_t ui_workout_get_height_cm(void) { return s_height_cm; }
+int32_t ui_workout_get_mode(void) { return s_mode; }
+
+void ui_workout_adjust_height(int32_t delta_cm)
+{
+    int32_t next = (int32_t)s_height_cm + delta_cm;
+    if (next < (int32_t)APP_CFG_UI_HEIGHT_MIN_CM) next = (int32_t)APP_CFG_UI_HEIGHT_MIN_CM;
+    if (next > (int32_t)APP_CFG_UI_HEIGHT_MAX_CM) next = (int32_t)APP_CFG_UI_HEIGHT_MAX_CM;
+    s_height_cm = (uint32_t)next;
+    s_height_user_set = 1u;   /* 用户确实调整过身高，尺度标定可用真实输入 */
+    ui_workout_refresh_select();
+}
+
+/* 选中态：橙色填充 + 橙色描边/辉光 + 深色文字，呼应咖啡机的 CTA 高亮。 */
+static void ui_workout_style_mode_card(lv_obj_t *card, uint8_t selected)
+{
+    lv_obj_set_style_bg_color(card,
+        lv_color_hex(selected ? APP_CFG_UI_SKIN_ACCENT : APP_CFG_UI_SKIN_PANEL), 0);
+    lv_obj_set_style_border_color(card,
+        lv_color_hex(selected ? APP_CFG_UI_SKIN_ACCENT : APP_CFG_UI_SKIN_BORDER), 0);
+    lv_obj_set_style_border_width(card, selected ? 3 : 2, 0);
+    lv_obj_set_style_shadow_color(card,
+        lv_color_hex(selected ? APP_CFG_UI_SKIN_ACCENT : 0x000000u), 0);
+    lv_obj_set_style_shadow_opa(card, selected ? 120 : 100, 0);
+    lv_obj_t *lab = lv_obj_get_child(card, 0);
+    if (lab != NULL) {
+        lv_obj_set_style_text_color(lab,
+            lv_color_hex(selected ? APP_CFG_UI_SKIN_HEADER : APP_CFG_UI_SKIN_TEXT), 0);
+    }
+}
+
+void ui_workout_refresh_select(void)
+{
+    if (ui_Screen_Workout_Select == NULL) {
+        return;
+    }
+    lv_label_set_text_fmt(ui_Select_Height_Value, UI_STR_FMT_CM, (unsigned)s_height_cm);
+    lv_label_set_text(ui_Select_Card_Mark, ui_mode_text(s_mode));
+    ui_workout_style_mode_card(ui_Select_Card_Squat,  (uint8_t)(s_mode == WORKOUT_SQUAT));
+    ui_workout_style_mode_card(ui_Select_Card_Pushup, (uint8_t)(s_mode == WORKOUT_PUSHUP));
+    ui_workout_style_mode_card(ui_Select_Card_Plank,  (uint8_t)(s_mode == WORKOUT_PLANK));
+}
+
+/* ------------------------------------------------------------ 页面切换 */
+/* 不再依赖 SquareLine 的 ui_helpers.c：页面已由 ui_init() 全部创建，
+ * 这里直接用 LVGL 9 的 lv_screen_load() 切换。 */
+static void ui_workout_switch_screen(lv_obj_t *screen)
+{
+    if (screen != NULL) {
+        lv_screen_load(screen);
+    }
+}
+
+
+void ui_workout_show_select(void)
+{
+    ui_workout_switch_screen(ui_Screen_Workout_Select);
+    s_on_running_page = 0u;
+    ui_workout_refresh_select();
+}
+
+void ui_workout_show_running(void)
+{
+    ui_workout_switch_screen(ui_Screen_Workout_Running);
+    s_on_running_page = 1u;
+    /* 切换页面后清掉上一组的骨架与配对帧，避免旧骨架闪一下。 */
+    memset(s_state.kp_x, 0, sizeof(s_state.kp_x));
+    memset(s_state.kp_y, 0, sizeof(s_state.kp_y));
+    memset(s_state.kp_valid, 0, sizeof(s_state.kp_valid));
+    s_has_frame = 0u;
+    s_display_idx = UI_NO_FRAME_IDX;
+}
+
+void ui_workout_show_result(void)
+{
+    ui_workout_switch_screen(ui_Screen_Workout_Result);
+    /* 结果页控件在 init 中创建，init 之后才能填数值。 */
+    ui_refresh_result_page();
+    s_on_running_page = 0u;
+}
+
+/* ------------------------------------------------------------ 命令处理（仅 ui_task） */
+
+static void ui_reset_result(void)
+{
+    memset(&s_result, 0, sizeof(s_result));
+    memset(&s_state, 0, sizeof(s_state));
+}
+
+/* 用当前模式与用户身高重建评估管线（滤波历史、FSM、尺度标定全部复位）。 */
+static void ui_reset_eval(void)
+{
+    pose_eval_config_t cfg = {
+        .mode = s_mode,
+        .height_cm = (float)s_height_cm,
+        .height_user_set = s_height_user_set,
+        .kp_score_min = 0.0f,   /* 0 = 用 app_config.h 门限；消融实验在此传 0.2/0.4 */
+    };
+    pose_eval_init(&s_eval, s_mode, &cfg);
+    s_scale_warn_logged = 0u;
+}
+
+static void handle_command(sys_event_t evt, int32_t value)
+{
+    switch (evt) {
+    case EVT_MODE_CHANGED:
+        s_mode = value;
+        ui_workout_refresh_select();
+        break;
+    case EVT_CMD_START:
+    case EVT_CMD_REPEAT_DEMO:
+        ui_reset_result();
+        mock_pose_source_init(&s_mock, s_mode);
+        ui_reset_eval();
+        s_paused = 0u;
+        ui_workout_show_running();
+        break;
+    case EVT_CMD_PAUSE:
+        s_paused = (uint8_t)(s_paused == 0u ? 1u : 0u);
+        break;
+    case EVT_CMD_END:
+        s_paused = 1u;
+        ui_workout_show_result();
+        break;
+    case EVT_CMD_SWITCH_MODE:
+    case EVT_CMD_SHOW_RESULT:
+        s_paused = 1u;
+        ui_workout_show_select();
+        break;
+    case EVT_SET_COMPLETE:
+        ui_refresh_result_page();
+        break;
+    default:
+        break;
+    }
+}
+
+/* 统一输入入口：任何来源都只投递事件，不在非 ui_task 上下文操作控件。 */
+void ui_workout_dispatch(sys_event_t evt, int32_t value)
+{
+    if (s_bus == NULL) {
+        return;
+    }
+    app_event_t out = {
+        .type = (int32_t)evt,
+        .seq = 0u,
+        .timestamp_ms = 0u,
+        .value = value,
+        .frame = NULL,
+    };
+    (void)app_events_send(s_bus, &out, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
+}
+
+void ui_workout_on_hw_button(int button_index, int button_event)
+{
+    /* 只处理单击（与 main.c 已注册的 BUTTON_SINGLE_CLICK 对应）。
+     * 按键回调运行在按键任务里，这里只投递事件，绝不触碰 LVGL。 */
+    if (button_event != BUTTON_SINGLE_CLICK) {
+        return;
+    }
+    switch (button_index) {
+    case BSP_BUTTON_VOLUP: {  /* 上：在三个动作间循环，仍是标准 sys_event_t */
+        int32_t next = s_mode - 1;
+        if (next < WORKOUT_SQUAT) next = WORKOUT_PLANK;
+        ui_workout_dispatch(EVT_MODE_CHANGED, next);
+        break;
+    }
+    case BSP_BUTTON_VOLDOWN: { /* 下：反向循环 */
+        int32_t next = s_mode + 1;
+        if (next > WORKOUT_PLANK) next = WORKOUT_SQUAT;
+        ui_workout_dispatch(EVT_MODE_CHANGED, next);
+        break;
+    }
+    case BSP_BUTTON_MODE:     /* 确认：选择页开始 / 训练页暂停 / 结果页再来一组 */
+        if (s_on_running_page != 0u) {
+            ui_workout_dispatch(EVT_CMD_PAUSE, 0);
+        } else {
+            ui_workout_dispatch(EVT_CMD_START, 0);
+        }
+        break;
+    case BSP_BUTTON_SET:      /* 返回：训练页结束 / 其它页回到选择页 */
+        ui_workout_dispatch(s_on_running_page != 0u ? EVT_CMD_END : EVT_CMD_SWITCH_MODE, 0);
+        break;
+    default:
+        break;
+    }
+}
+
+/* ------------------------------------------------------------ 状态栏与统计日志 */
+
+static void ui_refresh_status_bar(void)
+{
+    if (ui_Running_Status_Label == NULL) {
+        return;
+    }
+    const uint32_t psram_kb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u);
+    const float score = s_last_box_score;
+    const uint32_t score_i = (uint32_t)score;
+    const uint32_t score_f = ((uint32_t)(score * 100.0f + 0.5f)) % 100u;
+    /* 不再写死 "model: mock"：真实反映模型是否加载、有没有检测到人。 */
+    const char *model_str = (s_model_ready != 0u) ? UI_STR_MODEL_ESPDL : UI_STR_MODEL_MOCK;
+    lv_label_set_text_fmt(ui_Running_Status_Label, UI_STR_FMT_STATUS_LIVE,
+                          model_str, UI_STR_PSRAM_LABEL, (unsigned)psram_kb,
+                          UI_STR_FPS_LABEL, (unsigned)s_canvas_redraws,
+                          (unsigned)score_i, (unsigned)score_f,
+                          (unsigned)s_last_valid_kp);
+    s_label_updates++;
+}
+
+static void ui_log_refresh_stats(uint32_t now_ms)
+{
+    /* 状态栏按 1 s 刷新（UI 观感），与串口日志周期解耦；
+     * fps 计数每秒清零，保证显示的是真实的每秒帧数。 */
+    if (now_ms - s_last_status_tick >= 1000u) {
+        s_last_status_tick = now_ms;
+        ui_refresh_status_bar();
+        s_canvas_redraws = 0u;
+        s_label_updates = 0u;
+    }
+
+    /* 串口诊断：低频、单行、只留模型与链路健康度。
+     * 内存/分区等资源数值由 device_usage 的 3 行汇总负责，不在这里重复刷屏。
+     * hit/miss/video/evt 为 APP_CFG_UI_REFRESH_LOG_MS 周期内的累计值。 */
+    if (now_ms - s_last_log_tick < APP_CFG_UI_REFRESH_LOG_MS) {
+        return;
+    }
+    s_last_log_tick = now_ms;
+    const float score = s_last_box_score;
+    const uint32_t score_i = (uint32_t)score;
+    const uint32_t score_f = ((uint32_t)(score * 100.0f + 0.5f)) % 100u;
+    ESP_LOGI(TAG, "[pose] model=%u hit=%u miss=%u box=%u.%02u kp=%u infer=%ums video=%u/%u evt=%u",
+             (unsigned)s_model_ready,
+             (unsigned)s_model_ok_cnt, (unsigned)s_model_none_cnt,
+             (unsigned)score_i, (unsigned)score_f,
+             (unsigned)s_last_valid_kp, (unsigned)s_last_infer_ms,
+             (unsigned)s_video_ok, (unsigned)s_video_fail,
+             (unsigned)s_frame_events);
+    s_video_ok = 0u;
+    s_video_fail = 0u;
+    s_frame_events = 0u;
+    s_model_ok_cnt = 0u;
+    s_model_none_cnt = 0u;
+}
+
+/* ------------------------------------------------------------ 事件泵（ui_task） */
+
+static void ui_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    if (s_bus == NULL) {
+        return;
+    }
+
+    /* 非阻塞 drain：队列积压时「最新帧优先」，只保留最后一组指针。 */
+    const pose_frame_t *latest_frame = NULL;
+    const eval_result_t *latest_eval = NULL;
+    app_event_t evt;
+    uint32_t drained = 0u;
+    while (drained < DRAIN_MAX_EVENTS &&
+           app_events_receive(s_bus, &evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS) == APP_EVENTS_OK) {
+        drained++;
+        switch (evt.type) {
+        case EVT_FRAME_READY:
+            if (evt.frame != NULL) {
+                latest_frame = (const pose_frame_t *)evt.frame;
+                /* value 携带该骨架对应的摄像头帧缓冲索引，保证画面与骨架同帧。 */
+                s_display_idx = (uint8_t)evt.value;
+            }
+            break;
+        case EVT_REP_COUNTED:
+        case EVT_ERROR_DETECTED:
+        case EVT_POSTURE_WARN:
+        case EVT_SET_COMPLETE:
+            if (evt.frame != NULL) latest_eval = (const eval_result_t *)evt.frame;
+            handle_command((sys_event_t)evt.type, evt.value);
+            break;
+        case EVT_MODE_CHANGED:
+        case EVT_CMD_START:
+        case EVT_CMD_PAUSE:
+        case EVT_CMD_END:
+        case EVT_CMD_SWITCH_MODE:
+        case EVT_CMD_REPEAT_DEMO:
+        case EVT_CMD_SHOW_RESULT:
+            handle_command((sys_event_t)evt.type, evt.value);
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (s_on_running_page != 0u && s_paused == 0u) {
+        /* 运动页自己画视频：关掉工厂主屏那个不可见画布的预览渲染，
+         * 否则 camera task 以 24 fps 抢 LVGL 锁并反复 invalidate，画面会闪。 */
+        if (s_preview_off == 0u) {
+            pose_source_set_preview(0u);
+            s_preview_off = 1u;
+        }
+        if (latest_frame != NULL) {
+            s_frame_events++;
+            ui_workout_render_frame(latest_frame);
+        }
+        if (latest_eval != NULL)  ui_workout_render_eval(latest_eval);
+        ui_render_video_and_pose();
+    } else {
+        /* 离开运动页（回选择页/结果页/工厂主屏）时恢复工厂预览。 */
+        if (s_preview_off != 0u) {
+            pose_source_set_preview(1u);
+            s_preview_off = 0u;
+        }
+    }
+    ui_log_refresh_stats(lv_tick_get());
+}
+
+/* ------------------------------------------------------------ mock 任务 */
+
+/*
+ * 第 2 段生产者：帧源目前仍是确定性合成序列（模型接入的未决项见交付说明），
+ * 但评估结果已全部来自真实纯 C 管线 pose_eval（filter -> features -> fsm -> rules），
+ * 不再使用任何演示分数。将来把 mock_pose_source_next() 换成模型推理输出即可，
+ * UI 页面与评估核心都不需要改动——这正是 app_events 生产者侧的替换点。
+ *
+ * 事件约定沿用第 1 段契约：EVT_FRAME_READY 携带 pose_frame_t*，
+ * EVT_POSTURE_WARN / EVT_ERROR_DETECTED / EVT_REP_COUNTED / EVT_SET_COMPLETE
+ * 携带 eval_result_t*。每帧发一条 EVT_POSTURE_WARN 作为结果刷新载体，
+ * 新错误与完成计数再额外发对应事件。
+ */
+static void ui_pose_source_task(void *arg)
+{
+    (void)arg;
+    while (s_mock_running != 0u) {
+        if (s_paused != 0u || s_bus == NULL) {
+            vTaskDelay(pdMS_TO_TICKS(APP_CFG_MOCK_FRAME_INTERVAL_MS));
+            continue;
+        }
+        const uint8_t idx = s_packet_toggle;
+        s_packet_toggle = (uint8_t)(s_packet_toggle ^ 1u);
+        ui_workout_packet_t *pkt = &s_packets[idx];
+
+        /* 取一帧到配对缓冲：这块内存既用于推理，也由 UI 显示，
+         * 所以视频画面与骨架严格来自同一帧，不会因推理耗时而错位。 */
+        uint16_t frame_w = 0u, frame_h = 0u;
+        uint8_t *frame_buf = (idx < 2u) ? s_pose_frames[idx] : NULL;
+        uint8_t have_frame = 0u;
+        if (frame_buf != NULL &&
+            pose_source_copy_frame(frame_buf, APP_CFG_CAMERA_SNAPSHOT_BYTES,
+                                   &frame_w, &frame_h) != 0u &&
+            frame_w > 0u && frame_h > 0u) {
+            have_frame = 1u;
+            s_frame_w[idx] = frame_w;
+            s_frame_h[idx] = frame_h;
+            s_video_frame_count++;
+        }
+
+        /* 数据源优先级：ESP-DL 真实推理 > mock 合成帧。 */
+        s_model_ready = pose_model_is_ready();
+        uint8_t use_model = 0u;
+        if (have_frame != 0u && s_model_ready != 0u) {
+            pose_model_stats_t model_stats;
+            if (pose_model_run(frame_buf, frame_w, frame_h, &pkt->frame, &model_stats) != 0u) {
+                use_model = 1u;
+                s_model_ok_cnt++;
+                s_last_box_score = pkt->frame.box_score;
+                s_last_valid_kp = pkt->frame.valid_kp_count;
+                s_last_infer_ms = (uint32_t)(model_stats.total_us / 1000u);
+            } else {
+                /* 帧里没有人：保留画面，但不画假骨架。 */
+                s_model_none_cnt++;
+                s_last_valid_kp = 0u;
+                s_last_box_score = 0.0f;
+            }
+        } else {
+            s_last_valid_kp = 0u;
+        }
+
+        /* 状态变化时打一条，不刷屏；明确报告模型是否 ready。 */
+        const uint8_t src_state = (uint8_t)(use_model != 0u ? 2u : 1u);
+        if (s_source_logged != src_state) {
+            s_source_logged = src_state;
+            ESP_LOGI(TAG, "pose source = %s (model_ready=%u)",
+                     (use_model != 0u) ? "esp-dl yolo11n-pose" : "mock / no person fallback",
+                     (unsigned)s_model_ready);
+        }
+
+        if (use_model == 0u) {
+            if (mock_pose_source_next(&s_mock, &pkt->frame) == 0u) {
+                vTaskDelay(pdMS_TO_TICKS(APP_CFG_MOCK_FRAME_INTERVAL_MS));
+                continue;
+            }
+        }
+        if (pose_eval_process(&s_eval, &pkt->frame, &pkt->filtered, &pkt->eval) == 0u) {
+            vTaskDelay(pdMS_TO_TICKS(APP_CFG_MOCK_FRAME_INTERVAL_MS));
+            continue;
+        }
+
+        if (s_scale_warn_logged == 0u && pose_eval_scale_warn(&s_eval) != 0u) {
+            s_scale_warn_logged = 1u;
+            ESP_LOGW(TAG, "scale calibration unavailable (no user height or bad READY frame): "
+                          "using default px/cm, length thresholds need calibration");
+        }
+
+        /* 关键两点：投**原始帧**（不经过 5 帧滑动平均，避免骨架滞后半秒），
+         * value 携带配对帧索引（无真实帧时用 UI_NO_FRAME_IDX）。 */
+        app_event_t frame_evt = { .type = EVT_FRAME_READY,
+                                  .value = (have_frame != 0u) ? (int32_t)idx : (int32_t)UI_NO_FRAME_IDX,
+                                  .frame = &pkt->frame };
+        app_event_t eval_evt  = { .type = EVT_POSTURE_WARN, .value = (int32_t)pkt->eval.phase,
+                                  .frame = &pkt->eval };
+        (void)app_events_send(s_bus, &frame_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
+        (void)app_events_send(s_bus, &eval_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
+
+        if (pose_eval_new_errors(&s_eval) != 0u) {
+            app_event_t err_evt = { .type = EVT_ERROR_DETECTED,
+                                    .value = (int32_t)pose_eval_new_errors(&s_eval),
+                                    .frame = &pkt->eval };
+            (void)app_events_send(s_bus, &err_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
+        }
+        if (pose_eval_new_rep(&s_eval) != 0u) {
+            app_event_t rep_evt = { .type = EVT_REP_COUNTED, .value = (int32_t)pkt->eval.rep_count,
+                                    .frame = &pkt->eval };
+            app_event_t set_evt = { .type = EVT_SET_COMPLETE, .value = 0, .frame = &pkt->eval };
+            (void)app_events_send(s_bus, &rep_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
+            (void)app_events_send(s_bus, &set_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
+        }
+        vTaskDelay(pdMS_TO_TICKS(APP_CFG_MOCK_FRAME_INTERVAL_MS));
+    }
+    vTaskDelete(NULL);
+}
+
+/* ------------------------------------------------------------ 初始化 / 反初始化 */
+
+void ui_workout_init(void)
+{
+    memset(&s_state, 0, sizeof(s_state));
+    memset(&s_result, 0, sizeof(s_result));
+    memset(s_packets, 0, sizeof(s_packets));
+    s_height_cm = APP_CFG_UI_HEIGHT_DEFAULT_CM;
+    s_mode = WORKOUT_SQUAT;
+    s_paused = 1u;
+    s_on_running_page = 0u;
+    s_height_user_set = 0u;
+    s_scale_warn_logged = 0u;
+    s_last_log_tick = lv_tick_get();
+    s_last_status_tick = s_last_log_tick;
+
+    app_event_bus_config_t cfg = {
+        .queue_length = APP_CFG_UI_WORKOUT_QUEUE_LEN,
+        .send_timeout_ms = APP_CFG_EVENT_SEND_TIMEOUT_MS,
+        .drop_policy = (uint8_t)APP_CFG_EVENT_DEFAULT_DROP_POLICY,
+    };
+    if (app_events_create(&cfg, &s_bus) != APP_EVENTS_OK) {
+        ESP_LOGE(TAG, "event bus create failed");
+        return;
+    }
+
+    mock_pose_source_init(&s_mock, s_mode);
+    ui_reset_eval();
+    /* 两块配对缓冲：生产者写一块、UI 读另一块。总量与原来的
+     * 「推理快照 + 预览缓冲」相同，没有额外内存开销。 */
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        s_pose_frames[i] = (uint8_t *)heap_caps_malloc(APP_CFG_CAMERA_SNAPSHOT_BYTES,
+                                                       MALLOC_CAP_SPIRAM);
+        if (s_pose_frames[i] == NULL) {
+            ESP_LOGW(TAG, "paired frame buffer %u unavailable", (unsigned)i);
+        }
+        s_frame_w[i] = 0u;
+        s_frame_h[i] = 0u;
+    }
+    s_pose_toggle = 0u;
+    s_display_idx = UI_NO_FRAME_IDX;
+    s_video_map_ready = 0u;
+    s_video_logged = 0u;
+    s_has_frame = 0u;
+    s_source_logged = 0u;
+    s_video_ok = 0u;
+    s_video_fail = 0u;
+    s_frame_events = 0u;
+    s_preview_off = 0u;
+    s_model_ready = pose_model_is_ready();
+    s_model_ok_cnt = 0u;
+    s_model_none_cnt = 0u;
+    s_last_box_score = 0.0f;
+    s_last_valid_kp = 0u;
+    s_last_infer_ms = 0u;
+    const uint32_t period_ms = 1000u / APP_CFG_UI_VIDEO_FPS;
+    s_timer = lv_timer_create(ui_timer_cb, period_ms, NULL);
+
+    s_mock_running = 1u;
+    (void)xTaskCreatePinnedToCore(ui_pose_source_task, "pose_src", APP_CFG_UI_MOCK_TASK_STACK,
+                                  NULL, APP_CFG_UI_MOCK_TASK_PRIO, &s_mock_task, tskNO_AFFINITY);
+    ESP_LOGI(TAG, "ui workout ready (timer %u ms @ %u fps, model_ready=%u paired_buf=%u queue=%u)",
+             (unsigned)period_ms, (unsigned)APP_CFG_UI_VIDEO_FPS,
+             (unsigned)s_model_ready,
+             (unsigned)(s_pose_frames[0] != NULL && s_pose_frames[1] != NULL),
+             (unsigned)APP_CFG_UI_WORKOUT_QUEUE_LEN);
+}
+
+void ui_workout_deinit(void)
+{
+    s_mock_running = 0u;
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (s_pose_frames[i] != NULL) {
+            heap_caps_free(s_pose_frames[i]);
+            s_pose_frames[i] = NULL;
+        }
+    }
+    s_display_idx = UI_NO_FRAME_IDX;
+    /* 反初始化时务必恢复工厂主屏预览，否则回到主屏会看到静止画面。 */
+    if (s_preview_off != 0u) {
+        pose_source_set_preview(1u);
+        s_preview_off = 0u;
+    }
+    s_draw_buf = NULL;
+    s_draw_stride = 0u;
+    s_video_map_ready = 0u;
+    s_has_frame = 0u;
+    if (s_timer != NULL) {
+        lv_timer_delete(s_timer);
+        s_timer = NULL;
+    }
+    if (s_bus != NULL) {
+        ESP_LOGI(TAG, "event bus overflow total=%u", (unsigned)app_events_overflow_count(s_bus));
+        app_events_destroy(s_bus);
+        s_bus = NULL;
+    }
+    s_mock_task = NULL;
+}

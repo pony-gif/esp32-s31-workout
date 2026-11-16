@@ -8,6 +8,7 @@
 
 #include <inttypes.h>
 #include <string.h>
+#include "app_config.h"
 #include "bsp/esp32_s31_korvo.h"
 #include "esp_heap_caps.h"
 #include "esp_check.h"
@@ -70,6 +71,15 @@ static esp_err_t factory_camera_alloc_buffers(factory_camera_t *camera)
     const size_t preview_size = FACTORY_CAMERA_PREVIEW_WIDTH * FACTORY_CAMERA_PREVIEW_HEIGHT * sizeof(uint16_t);
 
     if (FACTORY_CAMERA_PREVIEW_DIRECT) {
+        /* DIRECT 预览把 sensor 帧直接画到 canvas，本来不需要 source_buf。
+         * 但姿态推理与健身 UI 的视频取帧都依赖一份 native RGB565LE 快照，
+         * 因此这里仍分配 source_buf（不分配 PPA 专用的 preview_buf）。 */
+        if (!camera->source_buf) {
+            camera->source_buf = heap_caps_aligned_calloc(FACTORY_CAMERA_PPA_ALIGNMENT, 1, source_size,
+                                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            ESP_RETURN_ON_FALSE(camera->source_buf, ESP_ERR_NO_MEM, TAG,
+                                "alloc native snapshot buffer failed");
+        }
         return ESP_OK;
     }
 
@@ -199,6 +209,35 @@ static void factory_camera_copy_direct_preview_to_canvas(uint8_t *dst, uint32_t 
             factory_camera_write_rgb565_pixel(dst_pixel, src_pixel, swap_bytes);
         }
     }
+}
+
+/* DIRECT 预览不经过 source_buf。按与屏幕预览完全相同的 180° 旋转 + 字节序
+ * 变换，额外存一份紧凑的 W*H*2 快照，供 pose_model 推理和健身 UI 视频取帧。
+ * 在 camera->lock 内写，与 factory_camera_copy_frame() 的锁内读互斥。 */
+static void factory_camera_store_direct_snapshot(factory_camera_t *camera,
+                                                 const uint8_t *src, uint32_t src_stride,
+                                                 uint32_t width, uint32_t height,
+                                                 bool swap_bytes)
+{
+    if (!camera || !camera->source_buf || !src || src_stride == 0u ||
+        width != FACTORY_CAMERA_PREVIEW_WIDTH || height != FACTORY_CAMERA_PREVIEW_HEIGHT) {
+        return;
+    }
+    uint8_t *dst = (uint8_t *)camera->source_buf;
+    const uint32_t dst_stride = width * (uint32_t)sizeof(uint16_t);
+
+    xSemaphoreTake(camera->lock, portMAX_DELAY);
+    for (uint32_t y = 0u; y < height; ++y) {
+        uint8_t *dst_row = dst + y * dst_stride;
+        const uint8_t *src_row = src + (height - 1u - y) * src_stride;
+        for (uint32_t x = 0u; x < width; ++x) {
+            const uint8_t *src_pixel = src_row + (width - 1u - x) * sizeof(uint16_t);
+            factory_camera_write_rgb565_pixel(dst_row + x * sizeof(uint16_t), src_pixel, swap_bytes);
+        }
+    }
+    camera->frame_width = width;
+    camera->frame_height = height;
+    xSemaphoreGive(camera->lock);
 }
 
 static esp_err_t factory_camera_ppa_srm(factory_camera_t *camera,
@@ -413,8 +452,11 @@ static void factory_camera_task(void *arg)
 
     /* OV3660 初始化表已由 bsp_camera_open() 的 S_FMT 写入、且尚未开始出流，
      * 此时读回的是 sensor 的静态 ISP 配置（INIT snapshot），移植到别家 OV3660
-     * 模组以这一份为准。dump 在独立任务中执行，不会阻塞 camera task。 */
+     * 模组以这一份为准。默认不自动 dump（会刷几十行日志），需要时把
+     * APP_CFG_ISP_DUMP_AUTO 改 1，或用主界面 "ISP" 按钮按需触发。 */
+#if APP_CFG_ISP_DUMP_AUTO
     factory_isp_dump_log(FACTORY_ISP_DUMP_STAGE_INIT);
+#endif
 
     ret = bsp_camera_start(bsp_camera);
     if (ret != ESP_OK) {
@@ -461,14 +503,32 @@ static void factory_camera_task(void *arg)
             ESP_LOGI(TAG, "First frame: data=%p size=%zu", frame.data, frame.size);
             s_first_frame_logged = true;
             /* 出流后的运行值（AEC/AWB 由 sensor 内部更新）：与 [INIT] 快照对比，
-             * 可用于判断别家模组在同一场景下的曝光/白平衡是否收敛到同一区间。 */
+             * 可用于判断别家模组在同一场景下的曝光/白平衡是否收敛到同一区间。
+             * 默认静默，见 APP_CFG_ISP_DUMP_AUTO。 */
+#if APP_CFG_ISP_DUMP_AUTO
             factory_isp_dump_log(FACTORY_ISP_DUMP_STAGE_STREAMING);
+#endif
         }
 
         const bool render_preview = render_enabled && canvas && canvas_buf;
         const size_t native_frame_size = format.width * format.height * sizeof(uint16_t);
-        if (render_preview && frame.data &&
-                (frame.size == 0 || frame.size >= native_frame_size)) {
+        const bool frame_usable = frame.data &&
+                                  (frame.size == 0 || frame.size >= native_frame_size);
+
+        /* 与预览渲染解耦：即便 render_enabled 被关掉，姿态推理与健身 UI
+         * 仍能取到和屏幕方向一致的 native RGB565LE 帧快照。 */
+#if FACTORY_CAMERA_PREVIEW_DIRECT
+        if (frame_usable) {
+            const uint32_t frame_src_stride = format.bytesperline
+                                                  ? format.bytesperline
+                                                  : (uint32_t)(format.width * sizeof(uint16_t));
+            factory_camera_store_direct_snapshot(camera, (const uint8_t *)frame.data,
+                                                frame_src_stride, format.width, format.height,
+                                                config.pixel_format == BSP_CAMERA_PIXEL_FORMAT_RGB565_BE);
+        }
+#endif
+
+        if (render_preview && frame_usable) {
             if (FACTORY_CAMERA_PREVIEW_DIRECT && render_preview) {
                 factory_camera_render_preview_direct(&format, &frame, canvas, canvas_buf, canvas_stride);
             } else {
@@ -650,6 +710,48 @@ esp_err_t factory_camera_set_render_enabled(factory_camera_t *camera, bool enabl
     xSemaphoreGive(camera->lock);
     ESP_LOGI(TAG, "Camera rendering %s", enable ? "enabled" : "disabled");
     return ESP_OK;
+}
+
+/* 帧缓冲由 camera task 每帧复用：在锁内做一次快照拷贝，
+ * 供调用方安全读取，避免「读到一半被下一帧覆盖」。
+ * wait_ticks 决定锁被占用时的行为：推理任务等锁，UI 预览则立即放弃。 */
+static esp_err_t camera_copy_frame_with_wait(factory_camera_t *camera, uint8_t *dst, size_t dst_size,
+                                             uint16_t *width, uint16_t *height,
+                                             uint32_t *frame_count, TickType_t wait_ticks)
+{
+    if (!camera || !dst || !width || !height) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (xSemaphoreTake(camera->lock, wait_ticks) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const size_t bytes = (size_t)camera->frame_width * (size_t)camera->frame_height * 2u;
+    if (!camera->source_buf || camera->frame_width == 0u || camera->frame_height == 0u ||
+        bytes > dst_size) {
+        xSemaphoreGive(camera->lock);
+        return ESP_ERR_NOT_FOUND;
+    }
+    memcpy(dst, camera->source_buf, bytes);
+    *width = (uint16_t)camera->frame_width;
+    *height = (uint16_t)camera->frame_height;
+    if (frame_count != NULL) {
+        *frame_count = camera->frame_count;
+    }
+    xSemaphoreGive(camera->lock);
+    return ESP_OK;
+}
+
+esp_err_t factory_camera_copy_frame(factory_camera_t *camera, uint8_t *dst, size_t dst_size,
+                                    uint16_t *width, uint16_t *height, uint32_t *frame_count)
+{
+    return camera_copy_frame_with_wait(camera, dst, dst_size, width, height, frame_count,
+                                       portMAX_DELAY);
+}
+
+esp_err_t factory_camera_try_copy_frame(factory_camera_t *camera, uint8_t *dst, size_t dst_size,
+                                        uint16_t *width, uint16_t *height, uint32_t *frame_count)
+{
+    return camera_copy_frame_with_wait(camera, dst, dst_size, width, height, frame_count, 0);
 }
 
 void factory_camera_get_snapshot(factory_camera_t *camera, factory_camera_snapshot_t *snapshot)

@@ -38,15 +38,15 @@
  * ========================================================================== */
 #define APP_CFG_FSM_READY_MIN_FRAMES   (3u)     /* 单位: 帧；[初值待标定] READY 最少停留 */
 #define APP_CFG_FSM_DESCEND_MIN_FRAMES (2u)     /* 单位: 帧；[初值待标定] 下降/屈臂最少停留 */
-#define APP_CFG_FSM_BOTTOM_MIN_FRAMES  (2u)     /* 单位: 帧；[初值待标定] 底部最少停留 */
+#define APP_CFG_FSM_BOTTOM_MIN_FRAMES  (3u)     /* 单位: 帧；[需用验证集标定] 提示词 2：底部持续 >=3 帧 */
 #define APP_CFG_FSM_ASCEND_MIN_FRAMES  (2u)     /* 单位: 帧；[初值待标定] 上升/伸展最少停留 */
 #define APP_CFG_FSM_COMPLETE_MIN_FRAMES (1u)    /* 单位: 帧；[初值待标定] 完成态最少停留 */
 #define APP_CFG_FSM_HOLD_MIN_FRAMES    (10u)    /* 单位: 帧；[初值待标定] 平板 HOLD 最少停留 */
 
 #define APP_CFG_SQUAT_KNEE_BOTTOM_MAX_DEG (95.0f)  /* 单位: 度；[初值待标定] 深蹲底部膝角上限 */
 #define APP_CFG_SQUAT_KNEE_TOP_MIN_DEG    (160.0f) /* 单位: 度；[初值待标定] 深蹲站立膝角下限 */
-#define APP_CFG_PUSHUP_ELBOW_BOTTOM_MAX_DEG (90.0f)/* 单位: 度；[初值待标定] 俯卧撑底部肘角上限 */
-#define APP_CFG_PUSHUP_ELBOW_TOP_MIN_DEG    (160.0f)/*单位: 度；[初值待标定] 俯卧撑撑起肘角下限 */
+#define APP_CFG_PUSHUP_ELBOW_BOTTOM_MAX_DEG (95.0f)/* 单位: 度；[需用验证集标定] 提示词 2：肘角 <95 度 */
+#define APP_CFG_PUSHUP_ELBOW_TOP_MIN_DEG    (155.0f)/*单位: 度；[需用验证集标定] 提示词 2：肘角 >155 度 */
 #define APP_CFG_PLANK_TRUNK_TILT_MAX_DEG (15.0f)   /* 单位: 度；[初值待标定] 平板躯干倾角上限 */
 #define APP_CFG_PLANK_HIP_OFFSET_MAX_PX   (24.0f)  /* 单位: px；[初值待标定] 平板髋部允许偏移 */
 
@@ -126,5 +126,148 @@
  * 用 C11 _Static_assert 而非 #if —— 预处理指令不支持浮点常量比较。 */
 _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
                "APP_CFG_MOCK_KP_SCORE_LOST must be lower than APP_CFG_KP_SCORE_MIN");
+
+/* ==========================================================================
+ * 八、UI 段常量（第 1 段追加；仅新增宏，未改动以上任何既有宏/字段）
+ * ========================================================================== */
+#define APP_CFG_UI_HEIGHT_MIN_CM        (140u)   /* 单位: cm；[开题报告原文] 身高下限 */
+#define APP_CFG_UI_HEIGHT_MAX_CM        (210u)   /* 单位: cm；[开题报告原文] 身高上限 */
+#define APP_CFG_UI_HEIGHT_DEFAULT_CM    (170u)   /* 单位: cm；[开题报告原文] 默认身高 */
+#define APP_CFG_UI_HEIGHT_STEP_CM       (1u)     /* 单位: cm；[开题报告原文] 加减步长 */
+
+#define APP_CFG_UI_CANVAS_W_PX          (400u)   /* 单位: px；[初值待标定] 骨架画布宽，保持 4:3 */
+#define APP_CFG_UI_CANVAS_H_PX          (300u)   /* 单位: px；[初值待标定] 骨架画布高 */
+#define APP_CFG_UI_CANVAS_X_PX          (20)     /* 单位: px；[初值待标定] 画布在左侧区域居中后的 x */
+#define APP_CFG_UI_CANVAS_Y_PX          (90)     /* 单位: px；[初值待标定] 画布在 480 高度内居中后的 y */
+
+/* 视频预览：摄像头实际输出 240x240 RGB565LE
+ * （sdkconfig: CONFIG_CAMERA_OV3660_DVP_RGB565_BE_240X240_24FPS），
+ * 等比缩放进 400x300 画布，骨架用同一套变换叠加，两者严格对齐。 */
+#define APP_CFG_UI_VIDEO_FPS            (15u)    /* 单位: fps；[初值待标定] 视频+骨架合成刷新率 */
+#define APP_CFG_UI_VIDEO_SWAP_RGB565    (0u)     /* 0=直接拷贝；1=字节交换（实机偏色时改为 1） */
+#define APP_CFG_UI_INFO_X_PX            (440)    /* 单位: px；[初值待标定] 右侧信息区起点 x */
+#define APP_CFG_UI_INFO_W_PX            (340)    /* 单位: px；[初值待标定] 右侧信息区宽度 */
+#define APP_CFG_UI_DOT_RADIUS_PX        (3u)     /* 单位: px；[初值待标定] 关键点圆点半径 */
+#define APP_CFG_UI_LINE_WIDTH_PX        (2u)     /* 单位: px；[初值待标定] 骨骼线宽 */
+
+#define APP_CFG_UI_REFRESH_LOG_MS       (5000u)  /* 单位: ms；[初值待标定] 姿态链路诊断日志周期（不刷屏） */
+#define APP_CFG_UI_EVENT_RECV_TIMEOUT_MS (0u)    /* 单位: ms；[初值待标定] 队列接收 0=非阻塞 */
+#define APP_CFG_UI_MOCK_TASK_STACK      (4096u)  /* 单位: byte；[初值待标定] mock 任务栈 */
+#define APP_CFG_UI_MOCK_TASK_PRIO       (4u)     /* 单位: 级；[初值待标定] mock 任务优先级 */
+#define APP_CFG_UI_WORKOUT_QUEUE_LEN    (16u)    /* 单位: 条；[初值待标定] 本段事件队列长度 */
+
+#define APP_CFG_UI_COLOR_LEFT           (0x3B82F6u) /* 单位: RGB565 显示色；[初值待标定] 左侧骨骼 */
+#define APP_CFG_UI_COLOR_RIGHT          (0xEF4444u) /* 单位: RGB565 显示色；[初值待标定] 右侧骨骼 */
+#define APP_CFG_UI_COLOR_MID            (0x22C55Eu) /* 单位: RGB565 显示色；[初值待标定] 中线骨骼 */
+#define APP_CFG_UI_COLOR_BG             (0x101820u) /* 单位: RGB565 显示色；[初值待标定] 画布背景 */
+#define APP_CFG_UI_COLOR_PANEL          (0x1E293Bu) /* 单位: RGB565 显示色；[初值待标定] 面板 */
+#define APP_CFG_UI_COLOR_SELECTED       (0xF59E0Bu) /* 单位: RGB565 显示色；[初值待标定] 选中态 */
+#define APP_CFG_UI_COLOR_TEXT           (0xFFFFFFu) /* 单位: RGB565 显示色；[初值待标定] 文字 */
+
+/* ==========================================================================
+ * 九、健身 UI 外观常量（LVGL 原生绘制，无外部图片/字库依赖）
+ * 参考配色（已固化为独立常量）：bg_Secondary 0x303030、border_Primary 0x6D777E、
+ * Orange 0xF4A261、Green 0x39D254、Red 0xE63946、fg_Primary 0xFFFFFF。
+ * ========================================================================== */
+#define APP_CFG_UI_SKIN_BG             (0x20242Au) /* 页面底色（背景图上叠加） */
+#define APP_CFG_UI_SKIN_HEADER         (0x141820u) /* 顶栏 / 状态条 */
+#define APP_CFG_UI_SKIN_PANEL          (0x303842u) /* 卡片、信息面板 */
+#define APP_CFG_UI_SKIN_PANEL_DARK     (0x242A32u) /* 内层面板 */
+#define APP_CFG_UI_SKIN_BORDER         (0x6D777Eu) /* 面板描边 */
+#define APP_CFG_UI_SKIN_ACCENT         (0xF4A261u) /* 橙色强调：选中态 / 主按钮 */
+#define APP_CFG_UI_SKIN_ACCENT_DARK    (0x8A5C36u) /* 强调色暗部 */
+#define APP_CFG_UI_SKIN_OK             (0x39D254u) /* 达标 / 正常 */
+#define APP_CFG_UI_SKIN_WARN           (0xE63946u) /* 错误提示 */
+#define APP_CFG_UI_SKIN_TEXT           (0xFFFFFFu) /* 主文字 */
+#define APP_CFG_UI_SKIN_TEXT_DIM       (0xB8C0C6u) /* 次要文字 */
+#define APP_CFG_UI_SKIN_RADIUS         (16)        /* 单位: px；卡片/按钮圆角 */
+#define APP_CFG_UI_SKIN_RADIUS_LG      (28)        /* 单位: px；主 CTA 圆角 */
+#define APP_CFG_UI_SKIN_GRAD           (0x101820u) /* 背景竖向渐变底色（替代已删除的咖啡机背景图） */
+#define APP_CFG_UI_SKIN_BG_IMG_OPA     (60)        /* 保留兼容：不再使用背景图 */
+
+/* ==========================================================================
+ * 十、姿态评估阈值与消融开关（第 2 段；全部 [需用验证集标定]）
+ * 论文消融实验：把下面的 *_ENABLED 改成 0 即可单独关闭某一级处理；
+ * APP_CFG_EVAL_KP_SCORE_OVERRIDE 设为 0 表示沿用 APP_CFG_KP_SCORE_MIN，
+ * 设为 0.2f / 0.4f 即为置信度门限对照实验。
+ * ========================================================================== */
+/* 用 #ifndef 包装，便于 PC 消融实验用 -DAPP_CFG_EVAL_XXX=0 覆盖，
+ * 无需改动本文件；工程默认构建仍是全开。 */
+#ifndef APP_CFG_EVAL_FILTER_ENABLED
+#define APP_CFG_EVAL_FILTER_ENABLED       (1u)
+#endif
+#ifndef APP_CFG_EVAL_GATE_ENABLED
+#define APP_CFG_EVAL_GATE_ENABLED        (1u)      /* 步骤 1：置信度剔除 */
+#endif
+#ifndef APP_CFG_EVAL_INTERP_ENABLED
+#define APP_CFG_EVAL_INTERP_ENABLED      (1u)      /* 步骤 1：相邻帧线性插值 */
+#endif
+#ifndef APP_CFG_EVAL_LIMB_ENABLED
+#define APP_CFG_EVAL_LIMB_ENABLED        (1u)      /* 步骤 2：肢段长度约束 */
+#endif
+#ifndef APP_CFG_EVAL_JUMP_ENABLED
+#define APP_CFG_EVAL_JUMP_ENABLED        (1u)      /* 步骤 3：限幅滤波 */
+#endif
+#ifndef APP_CFG_EVAL_SMOOTH_ENABLED
+#define APP_CFG_EVAL_SMOOTH_ENABLED      (1u)      /* 步骤 4：5 帧滑动平均 */
+#endif
+#ifndef APP_CFG_EVAL_MULTI_FRAME_CONFIRM
+#define APP_CFG_EVAL_MULTI_FRAME_CONFIRM (1u)      /* FSM 多帧确认；0=单帧即迁移 */
+#endif
+#ifndef APP_CFG_EVAL_KP_SCORE_OVERRIDE
+#define APP_CFG_EVAL_KP_SCORE_OVERRIDE   (0.0f)    /* 0=用 APP_CFG_KP_SCORE_MIN；消融可填 0.2/0.4 */
+#endif
+
+#define APP_CFG_EVAL_HEIGHT_DEFAULT_CM     (170.0f)/* 单位: cm；[需用验证集标定] 用户未输入时的默认身高 */
+#define APP_CFG_EVAL_SCALE_MIN_PX_PER_CM   (0.5f)  /* 单位: px/cm；[需用验证集标定] 标定合理下限 */
+#define APP_CFG_EVAL_SCALE_MAX_PX_PER_CM   (8.0f)  /* 单位: px/cm；[需用验证集标定] 标定合理上限 */
+#define APP_CFG_EVAL_MIN_VALID_KP          (9u)    /* 单位: 个；[需用验证集标定] 少于此数报关键点丢失 */
+#define APP_CFG_EVAL_DIR_MIN_DEG           (2.0f)  /* 单位: 度/帧；[需用验证集标定] 判定运动方向的最小角度变化 */
+#define APP_CFG_EVAL_STAND_HIP_NORM_MAX    (2.60f) /* 单位: 无量纲；[需用验证集标定] 站立姿态髋点归一化高度上限 */
+
+/* 深蹲（正面机位） */
+#define APP_CFG_EVAL_SQUAT_READY_TRUNK_MAX_DEG  (15.0f) /* READY 躯干倾角上限 */
+#define APP_CFG_EVAL_SQUAT_VALGUS_RATIO         (0.18f) /* 膝偏移 / 髋宽 上限 */
+#define APP_CFG_EVAL_SQUAT_RANGE_SHORT_MIN_DEG  (110.0f)/* BOTTOM 最小膝角 > 此值判幅度不足 */
+#define APP_CFG_EVAL_SQUAT_TRUNK_LEAN_MAX_DEG   (45.0f) /* 躯干过度前倾 */
+#define APP_CFG_EVAL_SQUAT_ASYMMETRY_MAX_DEG    (15.0f) /* 左右膝角差 */
+/* 俯卧撑（正面或侧向 45 度） */
+#define APP_CFG_EVAL_PUSHUP_COLLINEAR_MAX_DEG   (12.0f) /* 躯干共线偏差角上限 */
+#define APP_CFG_EVAL_PUSHUP_RANGE_SHORT_MIN_DEG (110.0f)/* BOTTOM 最小肘角 > 此值判下放不足 */
+#define APP_CFG_EVAL_PUSHUP_ARM_ABD_MAX_DEG     (70.0f) /* 肩肘连线与躯干夹角上限 */
+#define APP_CFG_EVAL_PUSHUP_ASYMMETRY_MAX_DEG   (15.0f) /* 左右肘角差 */
+/* 平板支撑（侧面优先，静态） */
+#define APP_CFG_EVAL_PLANK_COLLINEAR_OK_MAX_DEG (10.0f) /* 合格帧的共线偏差角上限 */
+#define APP_CFG_EVAL_PLANK_HIP_OFFSET_MAX_NORM  (0.12f) /* 髋点相对肩踝连线的归一化偏移上限 */
+#define APP_CFG_EVAL_PLANK_NOSE_OFFSET_MAX_NORM (0.35f) /* 低头：nose 相对肩中点偏移 / 躯干长上限 */
+
+/* 评分分项权重（扣分表在 pose_rules.h 中引用这些宏） */
+#define APP_CFG_EVAL_W_RANGE           (40u)  /* 幅度满分 */
+#define APP_CFG_EVAL_W_ALIGNMENT       (30u)  /* 对线满分 */
+#define APP_CFG_EVAL_W_STABILITY       (30u)  /* 稳定满分 */
+#define APP_CFG_EVAL_PENALTY_MAJOR     (25u)  /* 单位: 分；主错误单次扣分 */
+#define APP_CFG_EVAL_PENALTY_MINOR     (12u)  /* 单位: 分；次错误单次扣分 */
+#define APP_CFG_EVAL_PENALTY_KP_LOST   (30u)  /* 单位: 分；关键点丢失扣分 */
+
+/* ==========================================================================
+ * 十一、ESP-DL 模型与资源日志
+ * ========================================================================== */
+#define APP_CFG_CAMERA_SNAPSHOT_BYTES (320u * 240u * 2u) /* 单位: byte；[初值待标定] 帧快照上限 */
+#define APP_CFG_MODEL_INPUT_PX       (160u)   /* 单位: px；[模型规格] YOLO11n-Pose 输入 160x160 */
+#define APP_CFG_MODEL_PARTITION_SIZE (0x400000u) /* 单位: byte；[分区表] model 分区 4 MB */
+#define APP_CFG_MODEL_FILE_BYTES     (3128144u)  /* 单位: byte；[实测] .espdl 文件大小 */
+/* 归一化（0~255 域）。ESP-PPQ 导出的 YOLO11 系列常用 0/255；
+ * 实机应使用模型 FlatBuffers 元数据核对，可用 pose_model_set_norm() 运行时覆盖。 */
+#define APP_CFG_MODEL_MEAN_R         (0.0f)
+#define APP_CFG_MODEL_MEAN_G         (0.0f)
+#define APP_CFG_MODEL_MEAN_B         (0.0f)
+#define APP_CFG_MODEL_STD_R          (255.0f)
+#define APP_CFG_MODEL_STD_G          (255.0f)
+#define APP_CFG_MODEL_STD_B          (255.0f)
+#define APP_CFG_USAGE_LOG_PERIOD_MS  (10000u) /* 单位: ms；资源占用检测周期（默认静默） */
+#define APP_CFG_USAGE_LOG_DELTA_KB   (8u)     /* 单位: KB；空闲内存下降超过此值或刷新历史最低才打印 */
+/* 启动时自动 dump OV3660 的 79 个 ISP 寄存器会刷几十行日志。
+ * 默认关闭自动 dump；主界面的 "ISP" 按钮仍可按需手动触发。改 1 恢复自动。 */
+#define APP_CFG_ISP_DUMP_AUTO        (0u)
 
 #endif /* APP_CONFIG_H */

@@ -85,6 +85,16 @@ static const char *TAG = "gt911";
 #define GT911_BUS_BUSY_RETRIES         (1)
 #define GT911_BUS_BUSY_BACKOFF_MS      (30)
 
+/* When the controller stops answering, LVGL still asks for a reading every
+ * 15 ms. Hammering a dead device at that rate floods the console with an ERROR
+ * line per read and drives the reset+probe recovery in a tight loop (the
+ * recovery itself blocks the LVGL task for hundreds of ms), which is what can
+ * wedge the UI into a reset. Back off exponentially and rate-limit the line:
+ * one failed check, then a quiet wait before the next one. */
+#define GT911_FAIL_BACKOFF_INIT_MS     (100)
+#define GT911_FAIL_BACKOFF_MAX_MS      (1000)
+#define GT911_FAIL_LOG_INTERVAL_MS     (5000)
+
 /* Wait before re-reading a header that claims "ready" with 0 points, see
  * gt911_fetch_report(). */
 #define GT911_NO_POINTS_CONFIRM_MS     (5)
@@ -201,6 +211,12 @@ typedef struct {
     bool bus_busy_logged;          /*!< the "shared bus was busy" warning was reported once */
     TickType_t last_poll_tick;     /*!< when the controller was read the last time */
 
+    /* --- Failed-read back-off (see GT911_FAIL_BACKOFF_* above) ------------- */
+    TickType_t fail_backoff_until; /*!< earliest tick at which the next check is allowed */
+    uint32_t fail_backoff_ms;      /*!< current back-off, doubles up to the configured cap */
+    TickType_t fail_log_tick;      /*!< when the last failed-read line was printed */
+    bool fail_logged;              /*!< at least one failed-read line was printed */
+
     /* --- TEMP DIAG (step 1 of the bring-up comparison with the known good
      *     reference driver, remove together with temp_gt911_diag()) ---------- */
     TickType_t diag_tick;          /*!< when the last TEMP DIAG line was printed */
@@ -285,6 +301,39 @@ static void gt911_account(gt911_driver_data_t *drv, esp_err_t ret)
     if (drv->recover_after_failures && drv->ready && drv->fail_count >= drv->recover_after_failures) {
         drv->recover_requested = true;
     }
+}
+
+/* A transfer failed: schedule a quiet window before the next check and print
+ * at most one line per GT911_FAIL_LOG_INTERVAL_MS. The skip in gt911_read_data()
+ * plus this rate limit keep a controller that stopped answering from flooding
+ * the console and from re-entering the reset+probe recovery continuously. */
+static void gt911_note_failure(gt911_driver_data_t *drv, esp_err_t ret, uint16_t reg)
+{
+    const TickType_t now = xTaskGetTickCount();
+    uint32_t backoff = (drv->fail_backoff_ms == 0u)
+                           ? GT911_FAIL_BACKOFF_INIT_MS
+                           : drv->fail_backoff_ms * 2u;
+    if (backoff > GT911_FAIL_BACKOFF_MAX_MS) {
+        backoff = GT911_FAIL_BACKOFF_MAX_MS;
+    }
+    drv->fail_backoff_ms = backoff;
+    drv->fail_backoff_until = now + pdMS_TO_TICKS(backoff);
+
+    if (!drv->fail_logged ||
+        (now - drv->fail_log_tick) >= pdMS_TO_TICKS(GT911_FAIL_LOG_INTERVAL_MS)) {
+        ESP_LOGE(TAG, "read the report header (0x%04X) failed (%s): next check in %u ms",
+                 (unsigned)reg, esp_err_to_name(ret), (unsigned)backoff);
+        drv->fail_logged = true;
+        drv->fail_log_tick = now;
+    }
+}
+
+static void gt911_note_success(gt911_driver_data_t *drv)
+{
+    drv->fail_backoff_ms = 0u;
+    drv->fail_backoff_until = 0;
+    drv->fail_logged = false;
+    drv->fail_log_tick = 0;
 }
 
 static esp_err_t gt911_read(gt911_driver_data_t *drv, uint16_t reg, uint8_t *data, size_t len)
@@ -1484,6 +1533,12 @@ static void gt911_publish_points(esp_lcd_touch_handle_t tp, uint8_t points)
  * gt911_driver_data_t and the -- TEMP DIAG -- calls below) once the question is
  * answered.
  * ------------------------------------------------------------------------- */
+/* Master switch of the whole TEMP DIAG block.
+ * 0 = no 0x814E heartbeat and no one-shot config re-read on the console.
+ * 1 = bring both back while debugging the touch controller (the struct fields,
+ *     the poll counter and the call sites are kept in place either way). */
+#define TEMP_GT911_DIAG_ENABLED    (0)
+
 #define TEMP_GT911_DIAG_IDLE_MS    (1000)  /* heartbeat while it keeps saying "no report" */
 #define TEMP_GT911_DIAG_REPORT_MS  (200)   /* rate limit while reports arrive */
 #define TEMP_GT911_DIAG_CONFIG_MS  (5000)  /* one read-only look at the config area, step 2 */
@@ -1491,6 +1546,7 @@ static void gt911_publish_points(esp_lcd_touch_handle_t tp, uint8_t points)
 static void temp_gt911_diag(gt911_driver_data_t *drv, uint8_t status, uint8_t points,
                             const uint16_t first_point[3])
 {
+#if TEMP_GT911_DIAG_ENABLED
     const TickType_t now = xTaskGetTickCount();
     const TickType_t interval = pdMS_TO_TICKS((points > 0) ? TEMP_GT911_DIAG_REPORT_MS
                                                           : TEMP_GT911_DIAG_IDLE_MS);
@@ -1514,6 +1570,12 @@ static void temp_gt911_diag(gt911_driver_data_t *drv, uint8_t status, uint8_t po
         ESP_LOGI(TAG, "TEMP DIAG: 0x814E = 0x%02X, no point block to parse, INT %d (%u poll(s) since "
                       "the previous line)", status, int_level, polls);
     }
+#else
+    (void)drv;
+    (void)status;
+    (void)points;
+    (void)first_point;
+#endif
 }
 
 static esp_err_t gt911_fetch_report(esp_lcd_touch_handle_t tp, gt911_driver_data_t *drv)
@@ -1523,8 +1585,13 @@ static esp_err_t gt911_fetch_report(esp_lcd_touch_handle_t tp, gt911_driver_data
     const uint8_t status_clear = 0;
     uint8_t buf[GT911_REPORT_BYTES(GT911_MAX_TOUCH_POINTS)] = { 0 };
 
-    ESP_RETURN_ON_ERROR(gt911_read(drv, GT911_STATUS_REG, &status, sizeof(status)), TAG,
-                        "read the report header (0x%04X) failed", GT911_STATUS_REG);
+    /* A NACK here used to be logged by ESP_RETURN_ON_ERROR on every single LVGL
+     * read. Return quietly instead: gt911_read_data() prints one rate-limited
+     * line, applies the back-off and skips the checks in between. */
+    const esp_err_t header_ret = gt911_read(drv, GT911_STATUS_REG, &status, sizeof(status));
+    if (header_ret != ESP_OK) {
+        return header_ret;
+    }
 
     drv->diag_polls_since_log++;   /* TEMP DIAG: counts every poll that got an answer */
 
@@ -1643,6 +1710,20 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
 
     ESP_RETURN_ON_FALSE(drv != NULL, ESP_ERR_INVALID_STATE, TAG, "the driver state is missing");
 
+    /* Quiet window after a failed check: skip the whole read - no I2C traffic,
+     * no error line, no recovery - until the back-off expires. LVGL keeps asking
+     * every 15 ms, so without this a controller that stopped answering is polled
+     * continuously and the reset+probe recovery runs in a tight loop. */
+    if (drv->fail_backoff_until != 0 &&
+        xTaskGetTickCount() < drv->fail_backoff_until) {
+        /* Do not keep the last report alive while the controller is unreachable,
+         * or LVGL would see a finger that is stuck down. Release the points once
+         * at the start of the quiet window. */
+        gt911_publish_points(tp, 0);
+        drv->touching = false;
+        return ESP_OK;
+    }
+
     if (drv->idle_poll_interval_ms > 0 && !drv->touching) {
         TickType_t now = xTaskGetTickCount();
         if ((now - drv->last_poll_tick) < pdMS_TO_TICKS(drv->idle_poll_interval_ms)) {
@@ -1654,14 +1735,25 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
     /* TEMP DIAG (step 2): one read-only look at the panel config area once the
      * controller has been running for a few seconds - the bring-up read happens
      * while it is still coming out of the software reset and answers nothing
-     * useful (see gt911_config_probe()). */
+     * useful (see gt911_config_probe()). Disabled with the rest of TEMP DIAG:
+     * it is diagnostics only, no functional read depends on it. */
+#if TEMP_GT911_DIAG_ENABLED
     if (!drv->diag_config_reread_done &&
         (xTaskGetTickCount() - drv->diag_boot_tick) >= pdMS_TO_TICKS(TEMP_GT911_DIAG_CONFIG_MS)) {
         drv->diag_config_reread_done = true;
         gt911_config_probe(drv, "some seconds into the run");
     }
+#endif
 
     esp_err_t ret = gt911_fetch_report(tp, drv);
+    if (ret != ESP_OK) {
+        /* One rate-limited line + an exponentially growing quiet window.
+         * Failure counting and the recovery request are untouched; they simply
+         * no longer happen at the 15 ms LVGL refresh rate. */
+        gt911_note_failure(drv, ret, GT911_STATUS_REG);
+    } else {
+        gt911_note_success(drv);
+    }
 
     if (drv->recover_requested) {
         drv->recover_requested = false;

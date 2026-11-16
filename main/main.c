@@ -22,7 +22,6 @@
 #include <string.h>
 #include <unistd.h>
 #include "bsp/esp32_s31_korvo.h"
-#include "coffee_assets.h"
 #include "factory_demo_audio.h"
 #include "factory_demo_camera.h"
 #include "factory_demo_isp_dump.h"
@@ -39,6 +38,10 @@
 #include "freertos/task.h"
 #include "lvgl.h"
 #include "ui.h"
+#include "ui_workout.h"
+#include "pose_model.h"
+#include "pose_source.h"
+#include "device_usage.h"
 
 #define UI_REFRESH_PERIOD_MS     100
 #define UI_DISPLAY_BUFFER_HEIGHT 160
@@ -110,7 +113,6 @@ typedef struct {
     uint8_t led_g;
     uint8_t led_b;
     bool sd_mounted;
-    bool coffee_transition_pending;
     bool hw_button_pressed[UI_HW_BUTTON_COUNT];
     int active_led_button;
     char led_name[UI_LED_NAME_LEN];
@@ -122,6 +124,36 @@ typedef struct {
 
 static const char *TAG = "factory_demo";
 static factory_demo_app_t *s_app;
+
+/* 帧源抽象实现：把 camera task 的最新帧快照交给推理生产者。 */
+uint8_t pose_source_copy_frame(uint8_t *dst, size_t dst_size,
+                               uint16_t *width, uint16_t *height)
+{
+    if (s_app == NULL) {
+        return 0u;
+    }
+    return (factory_camera_copy_frame(&s_app->camera, dst, dst_size,
+                                      width, height, NULL) == ESP_OK) ? 1u : 0u;
+}
+
+/* UI 预览用：不等待摄像头锁，取不到就由 UI 保留上一帧。 */
+uint8_t pose_source_try_frame(uint8_t *dst, size_t dst_size,
+                              uint16_t *width, uint16_t *height, uint32_t *frame_count)
+{
+    if (s_app == NULL) {
+        return 0u;
+    }
+    return (factory_camera_try_copy_frame(&s_app->camera, dst, dst_size,
+                                          width, height, frame_count) == ESP_OK) ? 1u : 0u;
+}
+
+/* 运动页自己渲染视频时关掉工厂主屏预览，避免两个画布争抢 LVGL 锁。 */
+void pose_source_set_preview(uint8_t enable)
+{
+    if (s_app != NULL) {
+        (void)factory_camera_set_render_enabled(&s_app->camera, enable != 0u);
+    }
+}
 
 /* Timestamp (ms) used to delay camera restart after leaving the music player,
  * giving the music player task time to restore the codec (I2S DMA buffers)
@@ -162,9 +194,6 @@ static const factory_button_led_map_t BUTTON_LED_MAP[UI_HW_BUTTON_COUNT] = {
 };
 
 static void factory_ui_refresh_now(factory_demo_app_t *app);
-static void factory_show_coffee_screen(factory_demo_app_t *app);
-static void factory_show_factory_screen(factory_demo_app_t *app);
-static void factory_switch_to_coffee_task(void *arg);
 static void factory_app_set_button_status(factory_demo_app_t *app, const char *text);
 static void factory_update_button_led_ui(factory_demo_app_t *app, const bool pressed[UI_HW_BUTTON_COUNT],
                                          int active_led_button);
@@ -457,6 +486,8 @@ static void factory_button_event_cb(void *button_handle, void *user_data)
         }
         factory_app_restore_led(app);
     } else if (event == BUTTON_SINGLE_CLICK) {
+        /* 第 1 段：ADC 按键统一转成 sys_event_t 投递给 UI，按键任务不操作控件。 */
+        ui_workout_on_hw_button((int)button, (int)event);
         /* While the music player screen is active, vol+ / vol- adjust volume. */
         if (app->music_player_initialized && app->music_player.screen &&
             (button == BSP_BUTTON_VOLUP || button == BSP_BUTTON_VOLDOWN)) {
@@ -649,11 +680,6 @@ static void on_music_player_button(lv_event_t *e)
     factory_app_set_sd_status(app, "Music player ready");
 }
 
-static void on_coffee_demo_button(lv_event_t *e)
-{
-    factory_show_coffee_screen((factory_demo_app_t *)lv_event_get_user_data(e));
-}
-
 /* 进入连接测试前: 安全停止音乐播放器播放, 避免与后续网络测试冲突。
  * 注意: 不重置 music_player_initialized, 以免再次进入 Music 时 FreeType
  * 为 CJK 字体重复创建 face (旧 face 未释放会崩溃)。音频 I2S 永不释放, 句柄有效。 */
@@ -717,11 +743,6 @@ static void on_button_led_clicked(lv_event_t *e)
 
     factory_app_set_led_by_button(s_app, button_index, "UI");
     factory_update_button_led_ui_now(s_app);
-}
-
-static void on_factory_back_button(lv_event_t *e)
-{
-    factory_show_factory_screen((factory_demo_app_t *)lv_event_get_user_data(e));
 }
 
 /* OV3660 ISP 参数 dump：把 sensor 内部 ISP 寄存器（初始化值 + 运行值 + 可直接粘贴的
@@ -983,109 +1004,6 @@ static void factory_ui_refresh_now(factory_demo_app_t *app)
     }
 }
 
-static void factory_show_coffee_screen(factory_demo_app_t *app)
-{
-    if (!app || !ui_Screen_Splash_screen) {
-        ESP_LOGW(TAG, "Coffee UI is not ready");
-        return;
-    }
-
-    xSemaphoreTake(app->lock, portMAX_DELAY);
-    if (app->coffee_transition_pending) {
-        xSemaphoreGive(app->lock);
-        return;
-    }
-    app->coffee_transition_pending = true;
-    xSemaphoreGive(app->lock);
-
-    BaseType_t ok = xTaskCreate(factory_switch_to_coffee_task, "factory_to_coffee",
-                                UI_SCREEN_SWITCH_TASK_STACK_SIZE, app,
-                                UI_SCREEN_SWITCH_TASK_PRIORITY, NULL);
-    if (ok != pdPASS) {
-        xSemaphoreTake(app->lock, portMAX_DELAY);
-        app->coffee_transition_pending = false;
-        xSemaphoreGive(app->lock);
-        ESP_LOGE(TAG, "Create Coffee switch task failed");
-    }
-}
-
-static void factory_show_factory_screen(factory_demo_app_t *app)
-{
-    if (!app || !app->factory_screen) {
-        ESP_LOGW(TAG, "Factory screen is not ready");
-        return;
-    }
-
-    ESP_LOGI(TAG, "Switching to Factory demo");
-    ESP_ERROR_CHECK_WITHOUT_ABORT(factory_camera_set_render_enabled(&app->camera, true));
-    ESP_ERROR_CHECK_WITHOUT_ABORT(factory_uvc_set_render_enabled(&app->uvc, true));
-    lv_screen_load_anim(app->factory_screen, LV_SCR_LOAD_ANIM_NONE, 0, 0, false);
-}
-
-static void factory_switch_to_coffee_task(void *arg)
-{
-    factory_demo_app_t *app = (factory_demo_app_t *)arg;
-
-    ESP_LOGI(TAG, "Switching to Coffee demo");
-    ESP_ERROR_CHECK_WITHOUT_ABORT(factory_camera_set_render_enabled(&app->camera, false));
-    ESP_ERROR_CHECK_WITHOUT_ABORT(factory_uvc_set_render_enabled(&app->uvc, false));
-
-    if (bsp_display_lock(-1)) {
-        lv_screen_load_anim(ui_Screen_Splash_screen, LV_SCR_LOAD_ANIM_NONE, 0, 0, false);
-        bsp_display_unlock();
-    } else {
-        ESP_LOGW(TAG, "LVGL lock failed while switching to Coffee demo");
-    }
-
-    xSemaphoreTake(app->lock, portMAX_DELAY);
-    app->coffee_transition_pending = false;
-    xSemaphoreGive(app->lock);
-
-    vTaskDelete(NULL);
-}
-
-static void factory_add_coffee_back_button(lv_obj_t *screen, factory_demo_app_t *app)
-{
-    if (!screen) {
-        return;
-    }
-
-    lv_obj_t *btn = lv_btn_create(screen);
-    lv_obj_add_flag(btn, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_set_size(btn, 120, 40);
-    lv_obj_align(btn, LV_ALIGN_BOTTOM_RIGHT, -16, -16);
-    lv_obj_set_style_radius(btn, 20, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0x303030), 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_70, 0);
-    lv_obj_set_style_shadow_width(btn, 0, 0);
-    lv_obj_set_style_border_width(btn, 1, 0);
-    lv_obj_set_style_border_color(btn, lv_color_hex(0xFF8A5B), 0);
-    lv_obj_add_event_cb(btn, on_factory_back_button, LV_EVENT_CLICKED, app);
-
-    lv_obj_t *label = lv_label_create(btn);
-    lv_obj_set_style_text_font(label, &lv_font_montserrat_18, 0);
-    lv_obj_set_style_text_color(label, lv_color_white(), 0);
-    lv_label_set_text(label, "Factory");
-    lv_obj_center(label);
-    lv_obj_move_foreground(btn);
-}
-
-static void factory_add_coffee_back_buttons(factory_demo_app_t *app)
-{
-    factory_add_coffee_back_button(ui_Screen_Splash_screen, app);
-    factory_add_coffee_back_button(ui_Screen_Home, app);
-    factory_add_coffee_back_button(ui_Screen_Home_ristretto, app);
-    factory_add_coffee_back_button(ui_Screen_Home_espresso, app);
-    factory_add_coffee_back_button(ui_Screen_Customize, app);
-    factory_add_coffee_back_button(ui_Screen_Customize2, app);
-    factory_add_coffee_back_button(ui_Screen_Brewing, app);
-    factory_add_coffee_back_button(ui_Screen_Brewing_Done, app);
-    factory_add_coffee_back_button(ui_Screen_Settings, app);
-    factory_add_coffee_back_button(ui_Screen_Add_water, app);
-    factory_add_coffee_back_button(ui_Screen_Add_coffee, app);
-    factory_add_coffee_back_button(ui_Screen_Ready, app);
-}
-
 static void factory_ui_create(factory_demo_app_t *app)
 {
     lv_obj_t *scr = lv_disp_get_scr_act(app->disp);
@@ -1115,7 +1033,7 @@ static void factory_ui_create(factory_demo_app_t *app)
                                            "LCD/Camera/Audio/SD",
                                            COLOR_PANEL);
 
-    /* Header 操作按钮: wifi6 / BLE5.4 / Zigbee / Thread / Coffee, 均匀分布 */
+    /* Header 操作按钮: wifi6 / BLE5.4 / Zigbee / Thread */
     static const struct {
         const char *text;
         lv_event_cb_t cb;
@@ -1125,7 +1043,6 @@ static void factory_ui_create(factory_demo_app_t *app)
         { "BLE5.4", on_ble54_button,  COLOR_ACCENT },
         { "Zigbee", on_zigbee_button, LV_COLOR_MAKE(0x2E, 0x7D, 0x5B) },
         { "Thread", on_thread_button, LV_COLOR_MAKE(0xB0, 0x7A, 0x1E) },
-        { "Coffee", on_coffee_demo_button, LV_COLOR_MAKE(0x2D, 0x40, 0x5A) },
     };
     const int header_btn_count = (int)(sizeof(header_btns) / sizeof(header_btns[0]));
     const lv_coord_t header_btn_w = 104;
@@ -1443,7 +1360,12 @@ void app_main(void)
         ESP_LOGE(TAG, "Display start failed");
         return;
     }
-    ESP_ERROR_CHECK(coffee_assets_init());
+    /* ESP-DL YOLO11n-Pose 模型加载；失败时健身 UI 自动回退到 mock 帧。 */
+    const int32_t model_ret = pose_model_init();
+    if (model_ret != POSE_MODEL_OK) {
+        ESP_LOGW(TAG, "pose model unavailable (%d): %s; falling back to mock frames",
+                 (int)model_ret, pose_model_last_error());
+    }
 
     ESP_ERROR_CHECK(bsp_led_init());
     factory_register_buttons(&app);
@@ -1481,8 +1403,8 @@ void app_main(void)
                                                   UI_CAMERA_FRAME_WIDTH, UI_CAMERA_FRAME_HEIGHT,
                                                   app.uvc_canvas_draw_buf.header.stride));
         ui_init();
-        factory_add_coffee_back_buttons(&app);
-        lv_disp_load_scr(app.factory_screen);
+        /* Boot / reset screen: workout UI. */
+        ui_workout_show_select();
         factory_ui_refresh_now(&app);
         bsp_display_unlock();
     } else {
@@ -1490,5 +1412,7 @@ void app_main(void)
         return;
     }
 
+    device_usage_print_boot();
+    device_usage_start_periodic();
     ESP_LOGI(TAG, "Factory demo is ready");
 }
