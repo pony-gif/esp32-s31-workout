@@ -322,7 +322,14 @@ static void ui_video_update_map(int32_t sw, int32_t sh)
     }
     for (int32_t y = 0; y < ch; ++y) {
         const int32_t rel = y - s_view_y0;
-        s_map_y[y] = (rel >= 0 && rel < dh) ? (int16_t)((rel * sh) / dh) : (int16_t)-1;
+#if APP_CFG_UI_VIDEO_FLIP_V
+        /* 上下翻转：显示行 rel 取源帧的镜像行，留边(-1)保持不变。 */
+        const int16_t src_y = (rel >= 0 && rel < dh)
+                                  ? (int16_t)(sh - 1 - (rel * sh) / dh) : (int16_t)-1;
+#else
+        const int16_t src_y = (rel >= 0 && rel < dh) ? (int16_t)((rel * sh) / dh) : (int16_t)-1;
+#endif
+        s_map_y[y] = src_y;
     }
     s_video_map_ready = 1u;
 }
@@ -339,6 +346,9 @@ static int16_t ui_map_x(float x)
 }
 static int16_t ui_map_y(float y)
 {
+    /* 纯正向映射：源 y -> 画布 y。上下翻转不在这里做，
+     * 而是和视频一样统一在显示坐标层处理（见 ui_workout_draw_pose），
+     * 保证骨架与画面用同一套、可独立验证的翻转。 */
     int32_t v = (s_video_map_ready == 0u)
                     ? (int32_t)(y * (float)APP_CFG_UI_CANVAS_H_PX / (float)APP_CFG_IMG_H_PX)
                     : s_view_y0 + (int32_t)(y * (float)s_view_h / (float)s_src_h);
@@ -400,6 +410,11 @@ static void ui_workout_draw_pose(const pose_frame_t *frame)
                     frame->kp[i].score >= APP_CFG_KP_SCORE_MIN) ? 1u : 0u;
         xs[i] = ui_map_x(frame->kp[i].x);
         ys[i] = ui_map_y(frame->kp[i].y);
+#if APP_CFG_UI_VIDEO_FLIP_V
+        /* 骨架与视频同翻转：先把关键点正向映射到画布，再对画布 y 做镜像。
+         * 只对有效区内的点翻转，letterbox 留边区不画点，无需特殊处理。 */
+        ys[i] = (int16_t)(APP_CFG_UI_CANVAS_H_PX - 1 - ys[i]);
+#endif
     }
     for (uint32_t i = 0u; i < SKELETON_COUNT; ++i) {
         const uint8_t a = SKELETON[i][0];

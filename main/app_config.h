@@ -145,6 +145,10 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * 等比缩放进 400x300 画布，骨架用同一套变换叠加，两者严格对齐。 */
 #define APP_CFG_UI_VIDEO_FPS            (15u)    /* 单位: fps；[初值待标定] 视频+骨架合成刷新率 */
 #define APP_CFG_UI_VIDEO_SWAP_RGB565    (0u)     /* 0=直接拷贝；1=字节交换（实机偏色时改为 1） */
+/* 运动页画面上下翻转开关。source_buf 现在由摄像头侧直接输出正立画面（只做
+ * 水平镜像），模型识别的就是它；因此这里必须为 0，不再做显示层翻转，
+ * 否则画面会被翻成倒立且与模型输入不一致。若改回旧的 180° 快照才需要设 1。 */
+#define APP_CFG_UI_VIDEO_FLIP_V         (0u)
 #define APP_CFG_UI_INFO_X_PX            (440)    /* 单位: px；[初值待标定] 右侧信息区起点 x */
 #define APP_CFG_UI_INFO_W_PX            (340)    /* 单位: px；[初值待标定] 右侧信息区宽度 */
 #define APP_CFG_UI_DOT_RADIUS_PX        (3u)     /* 单位: px；[初值待标定] 关键点圆点半径 */

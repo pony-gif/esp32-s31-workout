@@ -211,8 +211,15 @@ static void factory_camera_copy_direct_preview_to_canvas(uint8_t *dst, uint32_t 
     }
 }
 
-/* DIRECT 预览不经过 source_buf。按与屏幕预览完全相同的 180° 旋转 + 字节序
- * 变换，额外存一份紧凑的 W*H*2 快照，供 pose_model 推理和健身 UI 视频取帧。
+/* DIRECT 预览不经过 source_buf。这里额外存一份紧凑的 W*H*2 快照，供
+ * pose_model 推理和健身 UI 视频取帧共用（保证画面与骨架同一帧）。
+ *
+ * 朝向很关键：模块是镜像安装的，sensor 原始帧左右相反。以前这里照搬屏幕
+ * 预览的 180°（行、列都倒序），结果给模型的快照是上下颠倒的——模型只能认
+ * 出倒立的人。现在改成只做水平镜像（列倒序、行不倒序），让 source_buf 直接
+ * 是正立画面；UI 显示层也不再翻转（APP_CFG_UI_VIDEO_FLIP_V=0），三者统一。
+ * 屏幕主屏预览的 180° 走另一条独立路径，不受影响。
+ *
  * 在 camera->lock 内写，与 factory_camera_copy_frame() 的锁内读互斥。 */
 static void factory_camera_store_direct_snapshot(factory_camera_t *camera,
                                                  const uint8_t *src, uint32_t src_stride,
@@ -229,7 +236,8 @@ static void factory_camera_store_direct_snapshot(factory_camera_t *camera,
     xSemaphoreTake(camera->lock, portMAX_DELAY);
     for (uint32_t y = 0u; y < height; ++y) {
         uint8_t *dst_row = dst + y * dst_stride;
-        const uint8_t *src_row = src + (height - 1u - y) * src_stride;
+        /* 只水平镜像：列倒序、行正序 -> 输出正立画面，供模型识别。 */
+        const uint8_t *src_row = src + y * src_stride;
         for (uint32_t x = 0u; x < width; ++x) {
             const uint8_t *src_pixel = src_row + (width - 1u - x) * sizeof(uint16_t);
             factory_camera_write_rgb565_pixel(dst_row + x * sizeof(uint16_t), src_pixel, swap_bytes);
