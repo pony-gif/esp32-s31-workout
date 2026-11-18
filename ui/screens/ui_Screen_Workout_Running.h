@@ -22,7 +22,14 @@ extern lv_obj_t * ui_Running_Time_Value;
 extern lv_obj_t * ui_Running_Hold_Value;
 extern lv_obj_t * ui_Running_Pass_Value;
 extern lv_obj_t * ui_Running_Error_Label;
-extern lv_obj_t * ui_Running_Status_Label;
+extern lv_obj_t * ui_Running_Status_Label;   /* 兼容保留（不再创建，恒为 NULL） */
+/* 顶部系统状态单行的数值 label（仅 fps / person） */
+extern lv_obj_t * ui_Running_Fps_Value;
+extern lv_obj_t * ui_Running_Person_Value;
+/* 画布顶层提示（暂停时显示）与倒计时大字 */
+extern lv_obj_t * ui_Running_Hint_Label;
+extern lv_obj_t * ui_Running_Countdown_Label;
+extern lv_obj_t * ui_Running_Btn_Start;
 extern lv_obj_t * ui_Running_Btn_Pause;
 extern lv_obj_t * ui_Running_Btn_End;
 

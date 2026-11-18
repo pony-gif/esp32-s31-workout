@@ -177,7 +177,10 @@ typedef enum {
     EVT_CMD_REPEAT_DEMO  = 10,
     EVT_CMD_SHOW_RESULT  = 11,
     EVT_SYS_LOW_MEM      = 12,
-    EVT_SYS_ERROR        = 13
+    EVT_SYS_ERROR        = 13,
+    /* UI 扩展：训练页「开始」按钮 -> 3 秒倒计时后再开始训练。加在末尾，
+     * 不改变已有事件取值（契约层与语音映射不受影响）。 */
+    EVT_CMD_START_COUNTDOWN = 14
 } sys_event_t;
 
 /* 固定宽度与对齐的编译期自检：C11 _Static_assert，PC 与 IDF 均可用。 */

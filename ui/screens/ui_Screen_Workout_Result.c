@@ -83,7 +83,7 @@ void ui_Screen_Workout_Result_screen_init(void)
     ui_Result_Plank_Pass   = add_result_row(ui_Screen_Workout_Result, UI_STR_RESULT_PLANK_PASS,
                                             UI_STR_FMT_PERCENT, &iy);
     ui_Result_Plank_Best   = add_result_row(ui_Screen_Workout_Result, UI_STR_RESULT_PLANK_BEST,
-                                            UI_STR_FMT_MS, &iy);
+                                            "0.0 s", &iy);
 
     /* 错误统计条 */
     (void)ui_workout_make_panel(ui_Screen_Workout_Result, 40, 352, 720, 64);

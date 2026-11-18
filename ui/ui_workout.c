@@ -100,6 +100,16 @@ static TaskHandle_t s_mock_task;
 static volatile uint8_t s_mock_running;
 static volatile uint8_t s_paused;
 static volatile uint8_t s_on_running_page;
+
+/* 3 秒倒计时与训练计时（都在 ui_task 内读写，无需加锁）。
+ * s_countdown_left > 0 表示倒计时进行中，此时 s_paused 保持 1；
+ * 归零那一刻开始训练并把训练计时清零。 */
+static uint8_t  s_countdown_left;
+static uint32_t s_countdown_tick_ms;
+static uint32_t s_train_ms;          /* 训练已进行毫秒，倒计时结束后从 0 累加 */
+static uint32_t s_last_train_tick_ms;/* 上次累加计时的 tick，避免切页/暂停后 dt 突跳 */
+static uint8_t  s_time_shown;        /* time 标签上次显示的秒数，用于 diff 更新 */
+
 static uint32_t s_height_cm = APP_CFG_UI_HEIGHT_DEFAULT_CM;
 static int32_t  s_mode = WORKOUT_SQUAT;
 
@@ -544,6 +554,16 @@ static void ui_update_label_if_changed(lv_obj_t *label, const char *fmt, uint32_
     s_label_updates++;
 }
 
+/* 浮点版：hold 用「秒 + 一位小数」显示，毫秒值在此换算成秒。 */
+static void ui_update_label_float(lv_obj_t *label, const char *fmt, float value)
+{
+    if (label == NULL) {
+        return;
+    }
+    lv_label_set_text_fmt(label, fmt, (double)value);
+    s_label_updates++;
+}
+
 static void ui_accumulate_result(const eval_result_t *r)
 {
     s_result.sample_count++;
@@ -605,7 +625,8 @@ void ui_workout_render_eval(const eval_result_t *r)
     }
     if (r->hold_ms != s_state.hold_ms) {
         s_state.hold_ms = r->hold_ms;
-        ui_update_label_if_changed(ui_Running_Hold_Value, UI_STR_FMT_MS, r->hold_ms);
+        ui_update_label_float(ui_Running_Hold_Value, UI_STR_FMT_MS,
+                              (float)r->hold_ms / 1000.0f);
     }
     const uint32_t pass_pct = (uint32_t)(r->pass_ratio * 100.0f);
     const uint32_t old_pct = (uint32_t)(s_state.pass_ratio * 100.0f);
@@ -649,7 +670,8 @@ static void ui_refresh_result_page(void)
     ui_update_label_if_changed(ui_Result_Avg_Stable, UI_STR_FMT_SCORE, ui_avg(s_result.sum_stability));
     ui_update_label_if_changed(ui_Result_Errors_Value, UI_STR_FMT_INT, err_total);
     ui_update_label_if_changed(ui_Result_Plank_Pass, UI_STR_FMT_PERCENT, plank_pass);
-    ui_update_label_if_changed(ui_Result_Plank_Best, UI_STR_FMT_MS, s_result.plank_best_hold_ms);
+    ui_update_label_float(ui_Result_Plank_Best, UI_STR_FMT_MS,
+                          (float)s_result.plank_best_hold_ms / 1000.0f);
 }
 
 /* ------------------------------------------------------------ 页面 A */
@@ -700,6 +722,10 @@ void ui_workout_refresh_select(void)
 /* ------------------------------------------------------------ 页面切换 */
 /* 不再依赖 SquareLine 的 ui_helpers.c：页面已由 ui_init() 全部创建，
  * 这里直接用 LVGL 9 的 lv_screen_load() 切换。 */
+/* 画布顶层提示/倒计时显隐（定义在命令处理段，切页时需要提前声明） */
+static void ui_show_waiting_hint(bool show);
+static void ui_show_countdown(bool show, uint8_t sec);
+
 static void ui_workout_switch_screen(lv_obj_t *screen)
 {
     if (screen != NULL) {
@@ -712,6 +738,9 @@ void ui_workout_show_select(void)
 {
     ui_workout_switch_screen(ui_Screen_Workout_Select);
     s_on_running_page = 0u;
+    s_countdown_left = 0u;
+    ui_show_waiting_hint(false);
+    ui_show_countdown(false, 0u);
     ui_workout_refresh_select();
 }
 
@@ -733,6 +762,9 @@ void ui_workout_show_result(void)
     /* 结果页控件在 init 中创建，init 之后才能填数值。 */
     ui_refresh_result_page();
     s_on_running_page = 0u;
+    s_countdown_left = 0u;
+    ui_show_waiting_hint(false);
+    ui_show_countdown(false, 0u);
 }
 
 /* ------------------------------------------------------------ 命令处理（仅 ui_task） */
@@ -756,6 +788,49 @@ static void ui_reset_eval(void)
     s_scale_warn_logged = 0u;
 }
 
+/* 画布顶层提示/倒计时显隐（只在 ui_task 内调用）。 */
+static void ui_show_waiting_hint(bool show)
+{
+    if (ui_Running_Hint_Label == NULL) {
+        return;
+    }
+    if (show) {
+        lv_obj_clear_flag(ui_Running_Hint_Label, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(ui_Running_Hint_Label, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void ui_show_countdown(bool show, uint8_t sec)
+{
+    if (ui_Running_Countdown_Label == NULL) {
+        return;
+    }
+    if (show) {
+        lv_label_set_text_fmt(ui_Running_Countdown_Label, "%u", (unsigned)sec);
+        lv_obj_clear_flag(ui_Running_Countdown_Label, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(ui_Running_Countdown_Label, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* 真正开始一次训练：重置结果/数据源/评估，解除暂停，训练计时从零。
+ * 「倒计时结束」走这里；进入训练页只停在数据就绪态，不直接开始。 */
+static void ui_begin_training(void)
+{
+    ui_reset_result();
+    mock_pose_source_init(&s_mock, s_mode);
+    ui_reset_eval();
+    s_train_ms = 0u;
+    s_last_train_tick_ms = lv_tick_get();
+    s_time_shown = 0u;
+    s_countdown_left = 0u;
+    s_paused = 0u;
+    ui_show_waiting_hint(false);
+    ui_show_countdown(false, 0u);
+    ui_update_label_if_changed(ui_Running_Time_Value, UI_STR_FMT_TIME, 0u);
+}
+
 static void handle_command(sys_event_t evt, int32_t value)
 {
     switch (evt) {
@@ -765,14 +840,33 @@ static void handle_command(sys_event_t evt, int32_t value)
         break;
     case EVT_CMD_START:
     case EVT_CMD_REPEAT_DEMO:
-        ui_reset_result();
-        mock_pose_source_init(&s_mock, s_mode);
-        ui_reset_eval();
-        s_paused = 0u;
+        /* 进入训练页默认暂停，等用户点 start 再倒计时；不立即开始训练。 */
         ui_workout_show_running();
+        s_paused = 1u;
+        s_train_ms = 0u;
+        s_time_shown = 0u;
+        s_countdown_left = 0u;
+        ui_show_waiting_hint(true);
+        ui_show_countdown(false, 0u);
+        ui_update_label_if_changed(ui_Running_Time_Value, UI_STR_FMT_TIME, 0u);
+        break;
+    case EVT_CMD_START_COUNTDOWN:
+        /* 训练页「开始」：提示消失 -> 大字 3/2/1 -> 正式开始，期间不评估、不计时。 */
+        if (s_on_running_page == 0u) {
+            ui_workout_show_running();
+        }
+        s_paused = 1u;
+        s_train_ms = 0u;
+        s_time_shown = 0u;
+        s_countdown_left = APP_CFG_UI_COUNTDOWN_SEC;
+        s_countdown_tick_ms = lv_tick_get();
+        ui_show_waiting_hint(false);
+        ui_show_countdown(true, s_countdown_left);
         break;
     case EVT_CMD_PAUSE:
         s_paused = (uint8_t)(s_paused == 0u ? 1u : 0u);
+        /* 恢复时重置计时基准，暂停期间的时间不计入训练时长。 */
+        s_last_train_tick_ms = lv_tick_get();
         break;
     case EVT_CMD_END:
         s_paused = 1u;
@@ -844,23 +938,24 @@ void ui_workout_on_hw_button(int button_index, int button_event)
 
 /* ------------------------------------------------------------ 状态栏与统计日志 */
 
+/* 顶部状态单行的上一帧缓存：只在值变化时 set_text。仅 fps / person 两项。 */
+static uint32_t s_prev_fps;
+static uint32_t s_prev_person_q;   /* person 分数放大 100 存整数，含两位小数 */
+
 static void ui_refresh_status_bar(void)
 {
-    if (ui_Running_Status_Label == NULL) {
-        return;
+    if (ui_Running_Fps_Value != NULL && s_canvas_redraws != s_prev_fps) {
+        s_prev_fps = s_canvas_redraws;
+        ui_update_label_if_changed(ui_Running_Fps_Value, UI_STR_FMT_INT, s_canvas_redraws);
     }
-    const uint32_t psram_kb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u);
-    const float score = s_last_box_score;
-    const uint32_t score_i = (uint32_t)score;
-    const uint32_t score_f = ((uint32_t)(score * 100.0f + 0.5f)) % 100u;
-    /* 不再写死 "model: mock"：真实反映模型是否加载、有没有检测到人。 */
-    const char *model_str = (s_model_ready != 0u) ? UI_STR_MODEL_ESPDL : UI_STR_MODEL_MOCK;
-    lv_label_set_text_fmt(ui_Running_Status_Label, UI_STR_FMT_STATUS_LIVE,
-                          model_str, UI_STR_PSRAM_LABEL, (unsigned)psram_kb,
-                          UI_STR_FPS_LABEL, (unsigned)s_canvas_redraws,
-                          (unsigned)score_i, (unsigned)score_f,
-                          (unsigned)s_last_valid_kp);
-    s_label_updates++;
+    /* person 分数用 %u.%02u 拼成一个整数缓存，避免浮点比较。 */
+    const uint32_t person_q = (uint32_t)(s_last_box_score * 100.0f + 0.5f);
+    if (ui_Running_Person_Value != NULL && person_q != s_prev_person_q) {
+        s_prev_person_q = person_q;
+        lv_label_set_text_fmt(ui_Running_Person_Value, "%u.%02u",
+                              (unsigned)(person_q / 100u), (unsigned)(person_q % 100u));
+        s_label_updates++;
+    }
 }
 
 static void ui_log_refresh_stats(uint32_t now_ms)
@@ -937,6 +1032,7 @@ static void ui_timer_cb(lv_timer_t *timer)
         case EVT_CMD_SWITCH_MODE:
         case EVT_CMD_REPEAT_DEMO:
         case EVT_CMD_SHOW_RESULT:
+        case EVT_CMD_START_COUNTDOWN:
             handle_command((sys_event_t)evt.type, evt.value);
             break;
         default:
@@ -944,18 +1040,51 @@ static void ui_timer_cb(lv_timer_t *timer)
         }
     }
 
-    if (s_on_running_page != 0u && s_paused == 0u) {
+    /* 3 秒倒计时：大字每秒递减，倒计时期间保持暂停；归零时正式开始训练。 */
+    if (s_countdown_left != 0u) {
+        const uint32_t elapsed = lv_tick_get() - s_countdown_tick_ms;
+        const uint32_t sec = elapsed / 1000u;
+        if (sec >= APP_CFG_UI_COUNTDOWN_SEC) {
+            ui_begin_training();          /* 内部清零倒计时、隐藏大字、解除暂停 */
+        } else {
+            const uint8_t left = (uint8_t)(APP_CFG_UI_COUNTDOWN_SEC - sec);
+            if (left != s_countdown_left) {
+                s_countdown_left = left;
+                ui_show_countdown(true, left);
+            }
+        }
+    }
+
+    /* 训练计时：只在训练页、未暂停、且倒计时已结束时累加，从 0 开始。
+     * 用 tick 差值而非固定周期，掉帧时也不丢时间。 */
+    if (s_on_running_page != 0u && s_paused == 0u && s_countdown_left == 0u) {
+        const uint32_t now = lv_tick_get();
+        const uint32_t dt = now - s_last_train_tick_ms;
+        s_last_train_tick_ms = now;
+        s_train_ms += dt;
+        const uint32_t sec = s_train_ms / 1000u;
+        if (sec != s_time_shown) {
+            s_time_shown = sec;
+            ui_update_label_if_changed(ui_Running_Time_Value, UI_STR_FMT_TIME, sec);
+        }
+    }
+
+    if (s_on_running_page != 0u) {
         /* 运动页自己画视频：关掉工厂主屏那个不可见画布的预览渲染，
-         * 否则 camera task 以 24 fps 抢 LVGL 锁并反复 invalidate，画面会闪。 */
+         * 否则 camera task 以 24 fps 抢 LVGL 锁并反复 invalidate，画面会闪。
+         * 暂停/倒计时也继续显示画面，让用户能看到视频和顶层提示/大字，
+         * 只是暂停时不消费评估数据（骨架保持最后一帧）。 */
         if (s_preview_off == 0u) {
             pose_source_set_preview(0u);
             s_preview_off = 1u;
         }
-        if (latest_frame != NULL) {
+        if (s_paused == 0u && latest_frame != NULL) {
             s_frame_events++;
             ui_workout_render_frame(latest_frame);
         }
-        if (latest_eval != NULL)  ui_workout_render_eval(latest_eval);
+        if (s_paused == 0u && latest_eval != NULL) {
+            ui_workout_render_eval(latest_eval);
+        }
         ui_render_video_and_pose();
     } else {
         /* 离开运动页（回选择页/结果页/工厂主屏）时恢复工厂预览。 */

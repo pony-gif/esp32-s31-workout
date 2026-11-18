@@ -23,7 +23,14 @@ lv_obj_t * ui_Running_Time_Value = NULL;
 lv_obj_t * ui_Running_Hold_Value = NULL;
 lv_obj_t * ui_Running_Pass_Value = NULL;
 lv_obj_t * ui_Running_Error_Label = NULL;
-lv_obj_t * ui_Running_Status_Label = NULL;
+lv_obj_t * ui_Running_Status_Label = NULL;   /* 兼容保留，不再创建 */
+/* 顶部系统状态单行数值 label（仅 fps / person） */
+lv_obj_t * ui_Running_Fps_Value = NULL;
+lv_obj_t * ui_Running_Person_Value = NULL;
+/* 画布顶层提示与倒计时大字（创建在 canvas 之后，天然盖在视频上） */
+lv_obj_t * ui_Running_Hint_Label = NULL;
+lv_obj_t * ui_Running_Countdown_Label = NULL;
+lv_obj_t * ui_Running_Btn_Start = NULL;
 lv_obj_t * ui_Running_Btn_Pause = NULL;
 lv_obj_t * ui_Running_Btn_End = NULL;
 
@@ -47,6 +54,12 @@ void ui_event_Screen_Workout_Running(lv_event_t * e)
     (void)e;
 }
 
+static void on_start(lv_event_t * e)
+{
+    (void)e;
+    ui_workout_dispatch(EVT_CMD_START_COUNTDOWN, 0);
+}
+
 static void on_pause(lv_event_t * e)
 {
     (void)e;
@@ -59,15 +72,25 @@ static void on_end(lv_event_t * e)
     ui_workout_dispatch(EVT_CMD_END, 0);
 }
 
-/* 信息区一行「名称 + 数值」：名称弱化、数值用强调色，步长统一。 */
+/* 右侧 320px 参数看板的一行「名称 + 数值」：名称弱化、数值用强调色。
+ * 所有行共用同一套 x 与行距，保证两列上下对齐。 */
+#define UI_INFO_KEY_X    (492)
+#define UI_INFO_KEY_W    (104)
+#define UI_INFO_VAL_X    (600)
+#define UI_INFO_VAL_W    (188)
+#define UI_INFO_ROW_H    (27)
+#define UI_INFO_STEP_Y   (25)   /* 训练参数行距（比原来 +3px，更易读） */
+
 static lv_obj_t *add_info_row(lv_obj_t *parent, const char *name, const char *init,
                               int32_t *y)
 {
-    lv_obj_t *key = ui_workout_make_label(parent, name, 452, *y, 140, 24);
+    lv_obj_t *key = ui_workout_make_label(parent, name, UI_INFO_KEY_X, *y,
+                                          UI_INFO_KEY_W, UI_INFO_ROW_H);
     lv_obj_set_style_text_color(key, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
-    lv_obj_t *val = ui_workout_make_label(parent, init, 592, *y, 180, 24);
+    lv_obj_t *val = ui_workout_make_label(parent, init, UI_INFO_VAL_X, *y,
+                                          UI_INFO_VAL_W, UI_INFO_ROW_H);
     lv_obj_set_style_text_color(val, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
-    *y += 26;
+    *y += UI_INFO_STEP_Y;
     return val;
 }
 
@@ -80,16 +103,8 @@ void ui_Screen_Workout_Running_screen_init(void)
     ui_workout_skin_screen(ui_Screen_Workout_Running);
     lv_obj_add_event_cb(ui_Screen_Workout_Running, ui_event_Screen_Workout_Running, LV_EVENT_ALL, NULL);
 
-    /* 顶部状态条（咖啡机 header 的深色条）：模型 / 帧率 / 内存 / 语音。 */
-    lv_obj_t *status_bar = ui_workout_make_panel(ui_Screen_Workout_Running, 20, 8, 760, 40);
-    lv_obj_set_style_bg_color(status_bar, lv_color_hex(APP_CFG_UI_SKIN_HEADER), 0);
-    ui_Running_Status_Label = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_MODEL_MOCK,
-                                                    36, 14, 720, 28);
-    lv_obj_set_style_text_color(ui_Running_Status_Label,
-                                lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
-
-    /* 骨架画布 + 圆角托底卡片：400x300 保持 QVGA 4:3。 */
-    (void)ui_workout_make_panel(ui_Screen_Workout_Running, 14, 84, 412, 312);
+    /* 左侧视频：480x480 占满整个屏幕高度。源 240x240 同比 2 倍铺满，无黑边。
+     * 不再画横跨全宽的状态栏，也不再给画布加托底卡片，避免压住视频。 */
     ui_Running_Canvas = lv_canvas_create(ui_Screen_Workout_Running);
     lv_obj_set_pos(ui_Running_Canvas, APP_CFG_UI_CANVAS_X_PX, APP_CFG_UI_CANVAS_Y_PX);
     lv_obj_set_size(ui_Running_Canvas, APP_CFG_UI_CANVAS_W_PX, APP_CFG_UI_CANVAS_H_PX);
@@ -103,10 +118,61 @@ void ui_Screen_Workout_Running_screen_init(void)
         lv_canvas_fill_bg(ui_Running_Canvas, lv_color_hex(APP_CFG_UI_COLOR_BG), LV_OPA_COVER);
     }
 
-    /* 右侧信息卡片：字段值由 ui_workout.c 的 diff 逻辑按需更新。 */
-    (void)ui_workout_make_panel(ui_Screen_Workout_Running, 432, 84, 348, 306);
-    ui_workout_make_title(ui_Screen_Workout_Running, UI_STR_RUN_TITLE, 452, 90, 300, 36);
-    int32_t iy = 128;
+    /* 画布顶层提示与倒计时（在 canvas 之后创建 -> 显示层级在视频之上）。
+     * 都在左侧 480 宽的画面内水平居中；提示用 24px，倒计时用 46px 大字。 */
+    ui_Running_Hint_Label = ui_workout_make_label(ui_Screen_Workout_Running,
+                                                  UI_STR_TAP_TO_START,
+                                                  0, APP_CFG_UI_CANVAS_H_PX / 2 - 20,
+                                                  APP_CFG_UI_CANVAS_W_PX, 40);
+    lv_obj_set_style_text_align(ui_Running_Hint_Label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_color(ui_Running_Hint_Label, lv_color_hex(APP_CFG_UI_SKIN_HEADER), 0);
+    lv_obj_set_style_bg_opa(ui_Running_Hint_Label, LV_OPA_70, 0);
+    lv_obj_set_style_pad_all(ui_Running_Hint_Label, 6, 0);
+    lv_obj_set_style_radius(ui_Running_Hint_Label, APP_CFG_UI_SKIN_RADIUS, 0);
+
+    ui_Running_Countdown_Label = ui_workout_make_label(ui_Screen_Workout_Running, "3",
+                                                       0, APP_CFG_UI_CANVAS_H_PX / 2 - 48,
+                                                       APP_CFG_UI_CANVAS_W_PX, 96);
+    lv_obj_set_style_text_font(ui_Running_Countdown_Label, &lv_font_montserrat_46, 0);
+    lv_obj_set_style_text_align(ui_Running_Countdown_Label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(ui_Running_Countdown_Label,
+                                lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
+    lv_obj_add_flag(ui_Running_Countdown_Label, LV_OBJ_FLAG_HIDDEN);   /* 默认隐藏 */
+
+    /* ---------- 右侧 320px 参数看板 ---------- */
+    /* 顶部系统状态：单行横向显示 fps 与 person（其余参数已删除）。 */
+    (void)ui_workout_make_panel(ui_Screen_Workout_Running,
+                                APP_CFG_UI_INFO_X_PX + 4, 8,
+                                APP_CFG_UI_INFO_W_PX - 8, 30);
+    {
+        lv_obj_t *k = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SYS_FPS,
+                                            UI_INFO_KEY_X, 14, 60, 20);
+        lv_obj_set_style_text_font(k, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(k, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
+        ui_Running_Fps_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0",
+                                                     UI_INFO_KEY_X + 58, 14, 60, 20);
+        lv_obj_set_style_text_font(ui_Running_Fps_Value, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(ui_Running_Fps_Value, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
+
+        lv_obj_t *p = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SYS_PERSON,
+                                            UI_INFO_KEY_X + 124, 14, 72, 20);
+        lv_obj_set_style_text_font(p, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(p, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
+        ui_Running_Person_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0.00",
+                                                        UI_INFO_KEY_X + 194, 14, 76, 20);
+        lv_obj_set_style_text_font(ui_Running_Person_Value, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(ui_Running_Person_Value, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
+    }
+
+    ui_workout_make_title(ui_Screen_Workout_Running, UI_STR_RUN_TITLE,
+                          APP_CFG_UI_INFO_X_PX + 12, 44,
+                          APP_CFG_UI_INFO_W_PX - 24, 36);
+
+    /* 训练参数 10 行，行距 25px */
+    (void)ui_workout_make_panel(ui_Screen_Workout_Running,
+                                APP_CFG_UI_INFO_X_PX + 4, 84,
+                                APP_CFG_UI_INFO_W_PX - 8, 260);
+    int32_t iy = 92;
     ui_Running_Mode_Value   = add_info_row(ui_Screen_Workout_Running, UI_STR_MODE_LABEL,
                                            UI_STR_SQUAT, &iy);
     ui_Running_Phase_Value  = add_info_row(ui_Screen_Workout_Running, UI_STR_PHASE_LABEL,
@@ -122,23 +188,30 @@ void ui_Screen_Workout_Running_screen_init(void)
     ui_Running_Score_Stable = add_info_row(ui_Screen_Workout_Running, UI_STR_SCORE_STABLE,
                                            UI_STR_FMT_SCORE, &iy);
     ui_Running_Time_Value   = add_info_row(ui_Screen_Workout_Running, UI_STR_TIME_LABEL,
-                                           UI_STR_FMT_TIME, &iy);
+                                           "0 s", &iy);
     ui_Running_Hold_Value   = add_info_row(ui_Screen_Workout_Running, UI_STR_HOLD_LABEL,
-                                           UI_STR_FMT_MS, &iy);
+                                           "0.0 s", &iy);
     ui_Running_Pass_Value   = add_info_row(ui_Screen_Workout_Running, UI_STR_PASS_LABEL,
                                            UI_STR_FMT_PERCENT, &iy);
 
-    /* 错误提示条：同屏最多 1 条，由 ui_workout.c 按优先级选一条。 */
-    lv_obj_t *warn = ui_workout_make_panel(ui_Screen_Workout_Running, 20, 404, 500, 48);
+    /* 错误提示条 */
+    lv_obj_t *warn = ui_workout_make_panel(ui_Screen_Workout_Running,
+                                           APP_CFG_UI_INFO_X_PX + 4, 352,
+                                           APP_CFG_UI_INFO_W_PX - 8, 36);
     lv_obj_set_style_border_color(warn, lv_color_hex(APP_CFG_UI_SKIN_WARN), 0);
     lv_obj_set_style_bg_color(warn, lv_color_hex(APP_CFG_UI_SKIN_PANEL_DARK), 0);
     ui_Running_Error_Label = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_NO_ERROR,
-                                                   36, 414, 470, 28);
+                                                   APP_CFG_UI_INFO_X_PX + 12, 359,
+                                                   APP_CFG_UI_INFO_W_PX - 24, 24);
+    lv_obj_set_style_text_font(ui_Running_Error_Label, &lv_font_montserrat_14, 0);
 
+    /* 三个按钮：开始 / 暂停 / 结束，各 96px、间距 10px，右端 792 < 800。 */
+    ui_Running_Btn_Start = ui_workout_make_cta(ui_Screen_Workout_Running, UI_STR_BTN_START,
+                                               484, 400, 96, 48, on_start);
     ui_Running_Btn_Pause = ui_workout_make_button(ui_Screen_Workout_Running, UI_STR_BTN_PAUSE,
-                                                  540, 404, 110, 52, on_pause);
+                                                  590, 400, 96, 48, on_pause);
     ui_Running_Btn_End = ui_workout_make_cta(ui_Screen_Workout_Running, UI_STR_BTN_END,
-                                             670, 404, 110, 52, on_end);
+                                             696, 400, 96, 48, on_end);
     lv_obj_set_style_bg_color(ui_Running_Btn_End, lv_color_hex(APP_CFG_UI_SKIN_WARN), 0);
     lv_obj_set_style_border_color(ui_Running_Btn_End, lv_color_hex(APP_CFG_UI_SKIN_WARN), 0);
 }
@@ -167,6 +240,11 @@ void ui_Screen_Workout_Running_screen_destroy(void)
     ui_Running_Pass_Value = NULL;
     ui_Running_Error_Label = NULL;
     ui_Running_Status_Label = NULL;
+    ui_Running_Fps_Value = NULL;
+    ui_Running_Person_Value = NULL;
+    ui_Running_Hint_Label = NULL;
+    ui_Running_Countdown_Label = NULL;
+    ui_Running_Btn_Start = NULL;
     ui_Running_Btn_Pause = NULL;
     ui_Running_Btn_End = NULL;
 }

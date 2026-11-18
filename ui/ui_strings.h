@@ -39,19 +39,24 @@
 #define UI_STR_FPS_LABEL          "fps"
 #define UI_STR_PSRAM_LABEL        "psram"
 #define UI_STR_VOICE_LABEL        "voice"
+#define UI_STR_BTN_START          "start"
+/* 画布顶层提示与倒计时：当前字库仅 ASCII，故用英文显示 */
+#define UI_STR_TAP_TO_START       "click start to begin"
 #define UI_STR_BTN_PAUSE          "pause"
 #define UI_STR_BTN_END            "end"
-#define UI_STR_MODEL_MOCK         "model: mock"
-#define UI_STR_MODEL_ESPDL        "model: espdl"
+#define UI_STR_COUNTDOWN          "start in %u s"
 #define UI_STR_VOICE_MOCK         "wake: mock"
+/* 顶部系统状态单行标签：只保留 fps 与 person */
+#define UI_STR_SYS_FPS            "fps"
+#define UI_STR_SYS_PERSON         "person"
 #define UI_STR_NO_ERROR           "ok"
 #define UI_STR_LOW_CONF           "low confidence"
 
 /* 阶段文字（pose_phase_t 映射） */
 #define UI_STR_PHASE_READY        "ready"
-#define UI_STR_PHASE_DESCEND      "descend / flex"
+#define UI_STR_PHASE_DESCEND      "flex"
 #define UI_STR_PHASE_BOTTOM       "bottom"
-#define UI_STR_PHASE_ASCEND       "ascend / extend"
+#define UI_STR_PHASE_ASCEND       "extend"
 #define UI_STR_PHASE_COMPLETE     "complete"
 #define UI_STR_PHASE_HOLD         "hold"
 
@@ -84,15 +89,16 @@
 #define UI_STR_FMT_CM             "%u cm"
 #define UI_STR_FMT_SCORE          "%u"
 #define UI_STR_FMT_PAIR           "%s %u"
-#define UI_STR_FMT_TIME           "%02u:%02u"
+#define UI_STR_FMT_TIME           "%u s"
 #define UI_STR_FMT_PERCENT        "%u%%"
-#define UI_STR_FMT_MS             "%u ms"
+#define UI_STR_FMT_MS             "%.1f s"
 #define UI_STR_FMT_KB             "%u kb"
 #define UI_STR_FMT_FPS            "%u fps"
 /* 状态栏 7 个参数：模型, 状态标签, 内存标签, 内存值, 帧率标签, 帧数值, 唤醒状态 */
 #define UI_STR_FMT_STATUS         "%s | %s %s %u kb | %s %u | %s"
 /* 实时状态栏 8 个参数：模型状态, psram 标签, psram 值, fps 标签, fps 值,
- * 检测分数整数, 检测分数小数, 有效关键点数。model: espdl 即模型在跑。 */
-#define UI_STR_FMT_STATUS_LIVE    "%s | %s %u kb | %s %u | person %u.%02u kp %u"
+ * 检测分数整数, 检测分数小数, 有效关键点数。model: espdl 即模型在跑。
+ * 右侧窄栏两行显示：第一行模型+内存，第二行帧率+检测。 */
+#define UI_STR_FMT_STATUS_LIVE    "%s | %s %u kb\n%s %u | person %u.%02u kp %u"
 
 #endif /* UI_STRINGS_H */

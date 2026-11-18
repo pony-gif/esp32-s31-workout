@@ -1,5 +1,5 @@
 /*
- * app_config.h —— 全局阈值与常量的唯一出处
+ *  app_config.h —— 全局阈值与常量的唯一出处
  *
  * 硬性约束：本工程所有业务阈值、门限、帧数、几何尺寸、队列参数一律在
  * 此文件定义；其它文件不得散落魔法数字（0/1、数组下标、循环增量等
@@ -135,22 +135,25 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #define APP_CFG_UI_HEIGHT_DEFAULT_CM    (170u)   /* 单位: cm；[开题报告原文] 默认身高 */
 #define APP_CFG_UI_HEIGHT_STEP_CM       (1u)     /* 单位: cm；[开题报告原文] 加减步长 */
 
-#define APP_CFG_UI_CANVAS_W_PX          (400u)   /* 单位: px；[初值待标定] 骨架画布宽，保持 4:3 */
-#define APP_CFG_UI_CANVAS_H_PX          (300u)   /* 单位: px；[初值待标定] 骨架画布高 */
-#define APP_CFG_UI_CANVAS_X_PX          (20)     /* 单位: px；[初值待标定] 画布在左侧区域居中后的 x */
-#define APP_CFG_UI_CANVAS_Y_PX          (90)     /* 单位: px；[初值待标定] 画布在 480 高度内居中后的 y */
+/* 训练页布局：左侧 480x480 视频占满屏幕高度(800x480 屏)，右侧 320px 放参数。
+ * 摄像头 240x240 是正方形，480x480 等比放大 2 倍正好铺满，无 letterbox 黑边。 */
+#define APP_CFG_UI_CANVAS_W_PX          (480u)   /* 单位: px；左侧视频框宽 */
+#define APP_CFG_UI_CANVAS_H_PX          (480u)   /* 单位: px；左侧视频框高(=屏高) */
+#define APP_CFG_UI_CANVAS_X_PX          (0)      /* 单位: px；视频框左上角 x */
+#define APP_CFG_UI_CANVAS_Y_PX          (0)      /* 单位: px；视频框左上角 y */
 
 /* 视频预览：摄像头实际输出 240x240 RGB565LE
  * （sdkconfig: CONFIG_CAMERA_OV3660_DVP_RGB565_BE_240X240_24FPS），
- * 等比缩放进 400x300 画布，骨架用同一套变换叠加，两者严格对齐。 */
+ * 等比缩放进 480x480 画布（正方形铺满），骨架用同一套变换叠加，两者严格对齐。 */
+#define APP_CFG_UI_COUNTDOWN_SEC        (3u)     /* 单位: s；[初值待标定] 训练页「开始」后的倒计时秒数 */
 #define APP_CFG_UI_VIDEO_FPS            (15u)    /* 单位: fps；[初值待标定] 视频+骨架合成刷新率 */
 #define APP_CFG_UI_VIDEO_SWAP_RGB565    (0u)     /* 0=直接拷贝；1=字节交换（实机偏色时改为 1） */
 /* 运动页画面上下翻转开关。source_buf 现在由摄像头侧直接输出正立画面（只做
  * 水平镜像），模型识别的就是它；因此这里必须为 0，不再做显示层翻转，
  * 否则画面会被翻成倒立且与模型输入不一致。若改回旧的 180° 快照才需要设 1。 */
 #define APP_CFG_UI_VIDEO_FLIP_V         (0u)
-#define APP_CFG_UI_INFO_X_PX            (440)    /* 单位: px；[初值待标定] 右侧信息区起点 x */
-#define APP_CFG_UI_INFO_W_PX            (340)    /* 单位: px；[初值待标定] 右侧信息区宽度 */
+#define APP_CFG_UI_INFO_X_PX            (480)    /* 单位: px；右侧参数区起点 x(=视频框右边界) */
+#define APP_CFG_UI_INFO_W_PX            (320)    /* 单位: px；右侧参数区宽度(800-480) */
 #define APP_CFG_UI_DOT_RADIUS_PX        (3u)     /* 单位: px；[初值待标定] 关键点圆点半径 */
 #define APP_CFG_UI_LINE_WIDTH_PX        (2u)     /* 单位: px；[初值待标定] 骨骼线宽 */
 
