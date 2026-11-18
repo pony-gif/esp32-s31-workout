@@ -135,16 +135,25 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #define APP_CFG_UI_HEIGHT_DEFAULT_CM    (170u)   /* 单位: cm；[开题报告原文] 默认身高 */
 #define APP_CFG_UI_HEIGHT_STEP_CM       (1u)     /* 单位: cm；[开题报告原文] 加减步长 */
 
-/* 训练页布局：左侧 480x480 视频占满屏幕高度(800x480 屏)，右侧 320px 放参数。
- * 摄像头 240x240 是正方形，480x480 等比放大 2 倍正好铺满，无 letterbox 黑边。 */
-#define APP_CFG_UI_CANVAS_W_PX          (480u)   /* 单位: px；左侧视频框宽 */
-#define APP_CFG_UI_CANVAS_H_PX          (480u)   /* 单位: px；左侧视频框高(=屏高) */
-#define APP_CFG_UI_CANVAS_X_PX          (0)      /* 单位: px；视频框左上角 x */
-#define APP_CFG_UI_CANVAS_Y_PX          (0)      /* 单位: px；视频框左上角 y */
+/* 训练页布局：左侧 450x450 视频显示区域，外围 466x466 装饰框，右侧 320px 放参数。
+ * 摄像头 240x240 是正方形，等比缩放进 450x450 画布居中显示，装饰框包围画布。 */
+#define APP_CFG_UI_CANVAS_W_PX          (450u)   /* 单位: px；[用户修改意见] 视频显示区域宽；<480 且 >=160 的偶数 */
+#define APP_CFG_UI_CANVAS_H_PX          (450u)   /* 单位: px；[用户修改意见] 视频显示区域高 */
+#define APP_CFG_UI_CANVAS_X_PX          (15)     /* 单位: px；[设计推导] 装饰框位置(7)+内边距(8) */
+#define APP_CFG_UI_CANVAS_Y_PX          (15)     /* 单位: px；[设计推导] 同上；右/下边界 15+450=465<=479，不侵入看板 */
+
+/* 装饰框几何参数：包围视频显示区域，颜色复用皮肤常量，不新增平行色系。 */
+#define APP_CFG_UI_DECO_W_PX            (466u)   /* 单位: px；[用户修改意见] 装饰框宽 */
+#define APP_CFG_UI_DECO_H_PX            (466u)   /* 单位: px；[用户修改意见] 装饰框高 */
+#define APP_CFG_UI_DECO_X_PX            (7)      /* 单位: px；[设计推导] 居中于左侧 480px 区域 (480-466)/2 */
+#define APP_CFG_UI_DECO_Y_PX            (7)      /* 单位: px；[设计推导] 同上 */
+#define APP_CFG_UI_DECO_PADDING_PX      (8)      /* 单位: px；[设计推导] 装饰框与画布间隙 (466-450)/2，满足 >=8px */
+#define APP_CFG_UI_DECO_BORDER_W_PX     (2)      /* 单位: px；[设计推导] 边框宽度，满足 1~3px */
+#define APP_CFG_UI_DECO_RADIUS_PX       (20)     /* 单位: px；[设计推导] 圆角半径，>画布圆角 APP_CFG_UI_SKIN_RADIUS(16) */
 
 /* 视频预览：摄像头实际输出 240x240 RGB565LE
  * （sdkconfig: CONFIG_CAMERA_OV3660_DVP_RGB565_BE_240X240_24FPS），
- * 等比缩放进 480x480 画布（正方形铺满），骨架用同一套变换叠加，两者严格对齐。 */
+ * 等比缩放进 450x450 画布（居中显示），骨架用同一套变换叠加，两者严格对齐。 */
 #define APP_CFG_UI_COUNTDOWN_SEC        (3u)     /* 单位: s；[初值待标定] 训练页「开始」后的倒计时秒数 */
 #define APP_CFG_UI_VIDEO_FPS            (15u)    /* 单位: fps；[初值待标定] 视频+骨架合成刷新率 */
 #define APP_CFG_UI_VIDEO_SWAP_RGB565    (0u)     /* 0=直接拷贝；1=字节交换（实机偏色时改为 1） */

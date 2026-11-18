@@ -11,6 +11,7 @@ extern "C" {
 
 extern lv_obj_t * ui_Screen_Workout_Running;
 extern lv_obj_t * ui_Running_Canvas;
+extern lv_obj_t * ui_Running_Deco_Frame;   /* 视频装饰框（在画布之前创建，z 序在下） */
 extern lv_obj_t * ui_Running_Mode_Value;
 extern lv_obj_t * ui_Running_Phase_Value;
 extern lv_obj_t * ui_Running_Reps_Value;

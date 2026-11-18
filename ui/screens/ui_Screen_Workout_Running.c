@@ -9,9 +9,13 @@
 #include "../ui_workout.h"
 #include "app_config.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+
+static const char *TAG = "ui_running";
 
 lv_obj_t * ui_Screen_Workout_Running = NULL;
 lv_obj_t * ui_Running_Canvas = NULL;
+lv_obj_t * ui_Running_Deco_Frame = NULL;
 lv_obj_t * ui_Running_Mode_Value = NULL;
 lv_obj_t * ui_Running_Phase_Value = NULL;
 lv_obj_t * ui_Running_Reps_Value = NULL;
@@ -103,27 +107,77 @@ void ui_Screen_Workout_Running_screen_init(void)
     ui_workout_skin_screen(ui_Screen_Workout_Running);
     lv_obj_add_event_cb(ui_Screen_Workout_Running, ui_event_Screen_Workout_Running, LV_EVENT_ALL, NULL);
 
-    /* 左侧视频：480x480 占满整个屏幕高度。源 240x240 同比 2 倍铺满，无黑边。
-     * 不再画横跨全宽的状态栏，也不再给画布加托底卡片，避免压住视频。 */
+    /* ---- 配置校验与异常回退（需求 5.1.3 / 5.2.3 / 5.2.6） ----
+     * 画布尺寸必须落在 [160, 480] 且非 0，否则回退 480x480 且不创建装饰框。
+     * 用局部变量承载校验后的值，页面代码不散落魔法数字。 */
+    int32_t canvas_w = (int32_t)APP_CFG_UI_CANVAS_W_PX;
+    int32_t canvas_h = (int32_t)APP_CFG_UI_CANVAS_H_PX;
+    int32_t canvas_x = (int32_t)APP_CFG_UI_CANVAS_X_PX;
+    int32_t canvas_y = (int32_t)APP_CFG_UI_CANVAS_Y_PX;
+    uint8_t deco_create = 1u;
+    if (canvas_w <= 0 || canvas_h <= 0 || canvas_w > 480 || canvas_h > 480 ||
+        canvas_w < 160 || canvas_h < 160) {
+        ESP_LOGE(TAG, "video area config invalid: %dx%d, fallback 480x480, no deco",
+                 (int)canvas_w, (int)canvas_h);
+        canvas_w = 480;
+        canvas_h = 480;
+        canvas_x = 0;
+        canvas_y = 0;
+        deco_create = 0u;
+    }
+    int32_t deco_padding = (int32_t)APP_CFG_UI_DECO_PADDING_PX;
+    if (deco_padding <= 0) {
+        ESP_LOGW(TAG, "deco padding is %d, forced to 8", (int)deco_padding);
+        deco_padding = 8;
+    }
+    const int32_t deco_w = canvas_w + deco_padding * 2;
+    const int32_t deco_h = canvas_h + deco_padding * 2;
+    const int32_t deco_x = canvas_x - deco_padding;
+    const int32_t deco_y = canvas_y - deco_padding;
+    const int32_t deco_border_w = (int32_t)APP_CFG_UI_DECO_BORDER_W_PX;
+    const int32_t deco_radius = (int32_t)APP_CFG_UI_DECO_RADIUS_PX;
+
+    /* ---- 装饰框：在画布之前创建 -> z 序在下，仅外边界可见（需求 5.2.1~5.2.4） ---- */
+    if (deco_create != 0u) {
+        ui_Running_Deco_Frame = lv_obj_create(ui_Screen_Workout_Running);
+        if (ui_Running_Deco_Frame != NULL) {
+            lv_obj_set_pos(ui_Running_Deco_Frame, deco_x, deco_y);
+            lv_obj_set_size(ui_Running_Deco_Frame, deco_w, deco_h);
+            lv_obj_set_style_bg_color(ui_Running_Deco_Frame, lv_color_hex(APP_CFG_UI_SKIN_PANEL), 0);
+            lv_obj_set_style_bg_opa(ui_Running_Deco_Frame, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_color(ui_Running_Deco_Frame, lv_color_hex(APP_CFG_UI_SKIN_BORDER), 0);
+            lv_obj_set_style_border_width(ui_Running_Deco_Frame, deco_border_w, 0);
+            lv_obj_set_style_radius(ui_Running_Deco_Frame, deco_radius, 0);
+            /* 不承载交互：不响应点击/滚动，不拦截视频区域触摸事件 */
+            lv_obj_remove_flag(ui_Running_Deco_Frame, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        } else {
+            /* LVGL 内存不足：跳过装饰框，画布仍正常创建显示 */
+            ui_Running_Deco_Frame = NULL;
+            ESP_LOGW(TAG, "deco frame create failed (no memory), skip deco");
+        }
+    }
+
+    /* ---- 左侧视频画布：450x450 显示区域，源 240x240 等比缩放居中 ---- */
     ui_Running_Canvas = lv_canvas_create(ui_Screen_Workout_Running);
-    lv_obj_set_pos(ui_Running_Canvas, APP_CFG_UI_CANVAS_X_PX, APP_CFG_UI_CANVAS_Y_PX);
-    lv_obj_set_size(ui_Running_Canvas, APP_CFG_UI_CANVAS_W_PX, APP_CFG_UI_CANVAS_H_PX);
-    s_canvas_stride = lv_draw_buf_width_to_stride(APP_CFG_UI_CANVAS_W_PX, LV_COLOR_FORMAT_RGB565);
-    const size_t buf_bytes = (size_t)s_canvas_stride * APP_CFG_UI_CANVAS_H_PX;
+    lv_obj_set_pos(ui_Running_Canvas, canvas_x, canvas_y);
+    lv_obj_set_size(ui_Running_Canvas, canvas_w, canvas_h);
+    lv_obj_set_style_radius(ui_Running_Canvas, APP_CFG_UI_SKIN_RADIUS, 0);
+    s_canvas_stride = lv_draw_buf_width_to_stride(canvas_w, LV_COLOR_FORMAT_RGB565);
+    const size_t buf_bytes = (size_t)s_canvas_stride * (size_t)canvas_h;
     s_canvas_buf = (uint8_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_SPIRAM);
     if (s_canvas_buf != NULL) {
         lv_canvas_set_buffer(ui_Running_Canvas, s_canvas_buf,
-                             APP_CFG_UI_CANVAS_W_PX, APP_CFG_UI_CANVAS_H_PX,
-                             LV_COLOR_FORMAT_RGB565);
+                             canvas_w, canvas_h, LV_COLOR_FORMAT_RGB565);
         lv_canvas_fill_bg(ui_Running_Canvas, lv_color_hex(APP_CFG_UI_COLOR_BG), LV_OPA_COVER);
     }
 
     /* 画布顶层提示与倒计时（在 canvas 之后创建 -> 显示层级在视频之上）。
-     * 都在左侧 480 宽的画面内水平居中；提示用 24px，倒计时用 46px 大字。 */
+     * x/宽跟随画布（canvas_x/canvas_w），在视频显示区域内水平居中；
+     * 提示用 24px，倒计时用 46px 大字。 */
     ui_Running_Hint_Label = ui_workout_make_label(ui_Screen_Workout_Running,
                                                   UI_STR_TAP_TO_START,
-                                                  0, APP_CFG_UI_CANVAS_H_PX / 2 - 20,
-                                                  APP_CFG_UI_CANVAS_W_PX, 40);
+                                                  canvas_x, canvas_h / 2 - 20,
+                                                  canvas_w, 40);
     lv_obj_set_style_text_align(ui_Running_Hint_Label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_color(ui_Running_Hint_Label, lv_color_hex(APP_CFG_UI_SKIN_HEADER), 0);
     lv_obj_set_style_bg_opa(ui_Running_Hint_Label, LV_OPA_70, 0);
@@ -131,8 +185,8 @@ void ui_Screen_Workout_Running_screen_init(void)
     lv_obj_set_style_radius(ui_Running_Hint_Label, APP_CFG_UI_SKIN_RADIUS, 0);
 
     ui_Running_Countdown_Label = ui_workout_make_label(ui_Screen_Workout_Running, "3",
-                                                       0, APP_CFG_UI_CANVAS_H_PX / 2 - 48,
-                                                       APP_CFG_UI_CANVAS_W_PX, 96);
+                                                       canvas_x, canvas_h / 2 - 48,
+                                                       canvas_w, 96);
     lv_obj_set_style_text_font(ui_Running_Countdown_Label, &lv_font_montserrat_46, 0);
     lv_obj_set_style_text_align(ui_Running_Countdown_Label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(ui_Running_Countdown_Label,
@@ -228,6 +282,7 @@ void ui_Screen_Workout_Running_screen_destroy(void)
     s_canvas_stride = 0u;
     ui_Screen_Workout_Running = NULL;
     ui_Running_Canvas = NULL;
+    ui_Running_Deco_Frame = NULL;   /* 子控件随屏幕对象级联释放，无需单独 lv_obj_del */
     ui_Running_Mode_Value = NULL;
     ui_Running_Phase_Value = NULL;
     ui_Running_Reps_Value = NULL;
