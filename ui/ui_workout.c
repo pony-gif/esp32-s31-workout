@@ -126,6 +126,9 @@ static TaskHandle_t s_grab_task;
 static volatile uint8_t s_mock_running;
 static volatile uint8_t s_paused;
 static volatile uint8_t s_on_running_page;
+#if APP_CFG_UI_AUTOSTART_TRAINING
+static volatile uint8_t s_autostart_pending;   /* 实测用：等 LVGL 定时器切页 */
+#endif
 
 /* 3 秒倒计时与训练计时（都在 ui_task 内读写，无需加锁）。
  * s_countdown_left > 0 表示倒计时进行中，此时 s_paused 保持 1；
@@ -147,6 +150,10 @@ static uint32_t s_label_updates;
  * s_render_win / s_log_prev_frames 只用于串口日志窗口诊断。 */
 static volatile uint32_t s_disp_fps;
 static uint32_t s_prev_frame_count;
+/* 骨架帧率：每秒新增的骨架帧数（s_pose_seq 增量），与画面 fps 区分开。 */
+static volatile uint32_t s_pose_fps;
+static uint32_t s_prev_pose_fps;
+static uint32_t s_prev_pose_seq;
 static uint32_t s_render_win;
 static uint32_t s_log_prev_frames;
 static uint32_t s_last_log_tick;
@@ -512,12 +519,15 @@ static bool ui_video_blit_ppa(const uint8_t *frame, int32_t sw, int32_t sh)
         .byte_swap = false,
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
-    /* PSRAM 与 PPA 之间的 cache 一致性：源缓冲要先写回（C2M）供设备读，
-     * 目标缓冲写完要失效（M2C）供 CPU/LVGL 读。两端都按 64B 对齐分配，
-     * 这里再用 UNALIGNED 标志兜底，多花几微秒换正确性。 */
-    const size_t src_bytes = (size_t)sw * (size_t)sh * 2u;
-    (void)esp_cache_msync((void *)frame, src_bytes,
-                          ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    /* PPA / cache 约束：
+     * - out.buffer 地址与 out.buffer_size 必须按 64B（cache line）对齐；
+     * - M2C 方向不允许带 ESP_CACHE_MSYNC_FLAG_UNALIGNED，所以 size 先按 64B 取整
+     *   （画布缓冲在分配时已多留 64B 余量）。 */
+    const size_t src_bytes = ((size_t)sw * (size_t)sh * 2u) & ~(size_t)63u;
+    (void)esp_cache_msync((void *)frame, src_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    const size_t out_bytes = (size_t)s_draw_stride * (size_t)APP_CFG_UI_CANVAS_H_PX;
+    const size_t out_bytes_aligned = (out_bytes + 63u) & ~(size_t)63u;
+    srm.out.buffer_size = out_bytes_aligned;
 
     esp_err_t ret = ppa_do_scale_rotate_mirror(s_ppa_srm, &srm);
     if (ret != ESP_OK) {
@@ -526,8 +536,7 @@ static bool ui_video_blit_ppa(const uint8_t *frame, int32_t sw, int32_t sh)
                  esp_err_to_name(ret));
         return false;
     }
-    (void)esp_cache_msync(s_draw_buf, (size_t)s_draw_stride * (size_t)APP_CFG_UI_CANVAS_H_PX,
-                          ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    (void)esp_cache_msync(s_draw_buf, out_bytes_aligned, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
     return true;
 #else
     (void)frame;
@@ -1097,6 +1106,11 @@ static void ui_refresh_status_bar(void)
         s_prev_fps = s_disp_fps;
         ui_update_label_if_changed(ui_Running_Fps_Value, UI_STR_FMT_INT, s_disp_fps);
     }
+    /* 骨架帧率单独一个数值：推理/骨架链路的真实更新率。 */
+    if (ui_Running_PoseFps_Value != NULL && s_pose_fps != s_prev_pose_fps) {
+        s_prev_pose_fps = s_pose_fps;
+        ui_update_label_if_changed(ui_Running_PoseFps_Value, UI_STR_FMT_INT, s_pose_fps);
+    }
     /* person 分数用 %u.%02u 拼成一个整数缓存，避免浮点比较。 */
     const uint32_t person_q = (uint32_t)(s_last_box_score * 100.0f + 0.5f);
     if (ui_Running_Person_Value != NULL && person_q != s_prev_person_q) {
@@ -1117,6 +1131,9 @@ static void ui_log_refresh_stats(uint32_t now_ms)
         const uint32_t frames = s_video_frame_count - s_prev_frame_count;
         s_prev_frame_count = s_video_frame_count;
         s_disp_fps = frames;
+        const uint32_t poses = s_pose_seq - s_prev_pose_seq;
+        s_prev_pose_seq = s_pose_seq;
+        s_pose_fps = poses;
         ui_refresh_status_bar();
         s_canvas_redraws = 0u;
         s_label_updates = 0u;
@@ -1164,6 +1181,20 @@ static void ui_log_refresh_stats(uint32_t now_ms)
 static void ui_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
+#if APP_CFG_UI_AUTOSTART_TRAINING
+    /* 实测用自动开始：必须在 LVGL 上下文（本定时器）里切页，不能在 main 任务里
+     * 直接 lv_screen_load()，否则 LVGL 线程会卡死（draw=0、采集不发布帧）。 */
+    if (s_autostart_pending != 0u) {
+        s_autostart_pending = 0u;
+        ui_workout_show_running();
+        s_paused = 0u;
+        s_countdown_left = 0u;
+        s_train_ms = 0u;
+        s_last_train_tick_ms = lv_tick_get();
+        ui_show_waiting_hint(false);
+        ESP_LOGW(TAG, "AUTOSTART: training started automatically (measurement build)");
+    }
+#endif
     if (s_bus == NULL) {
         return;
     }
@@ -1303,6 +1334,20 @@ static void ui_video_grab_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/* 推理侧节拍：vTaskDelayUntil 在「本帧耗时 > 周期」时立即返回、不会阻塞，
+ * 而单帧前向要 ~235 ms（周期只有 66 ms），于是 core1 的 idle 任务被饿死，
+ * task_wdt（5 s，CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y）就会打印 CPU1 寄存器
+ * ——现象就是训练页画面每 5 s 闪一下。这里在超期时主动让出 1 tick。
+ * 代价：每轮 +10 ms（4.2 -> 4.1 fps），换来 core1 上其它任务能正常调度。 */
+static inline void ui_infer_delay(TickType_t *next, TickType_t period)
+{
+    vTaskDelayUntil(next, period);
+    if ((int32_t)(xTaskGetTickCount() - *next) >= 0) {
+        vTaskDelay(1);
+        *next = xTaskGetTickCount();
+    }
+}
+
 static void ui_pose_source_task(void *arg)
 {
     (void)arg;
@@ -1335,6 +1380,22 @@ static void ui_pose_source_task(void *arg)
             }
         }
 
+        #if APP_CFG_UI_INFER_DIAG
+        /* 诊断：每 8 轮打一次「推理侧看到的帧状态 + 每轮周期」，
+         * 用于定位「采集已发布但推理拿不到」与「单轮过慢」两类问题。 */
+        static uint32_t s_infer_dbg_cnt;
+        static TickType_t s_infer_dbg_t0;
+        if ((++s_infer_dbg_cnt % 8u) == 0u) {
+            const TickType_t now_tick = xTaskGetTickCount();
+            const uint32_t loop_ms =
+                (uint32_t)(((now_tick - s_infer_dbg_t0) * portTICK_PERIOD_MS) / 8u);
+            s_infer_dbg_t0 = now_tick;
+            ESP_LOGI(TAG, "[infer] idx=%u %ux%u have=%u paused=%u loop=%ums",
+                     (unsigned)src_idx, (unsigned)frame_w, (unsigned)frame_h,
+                     (unsigned)have_frame, (unsigned)s_paused, (unsigned)loop_ms);
+        }
+#endif
+
         /* 数据源优先级：ESP-DL 真实推理 > mock 合成帧。 */
         s_model_ready = pose_model_is_ready();
         uint8_t use_model = 0u;
@@ -1350,8 +1411,13 @@ static void ui_pose_source_task(void *arg)
                 s_last_net_ms = (uint32_t)(model_stats.infer_us / 1000u);
                 s_last_post_ms = (uint32_t)(model_stats.postprocess_us / 1000u);
             } else {
-                /* 帧里没有人：保留画面，但不画假骨架。 */
+                /* 帧里没有人：保留画面，但不画假骨架。
+                 * 仍然记录本次前向耗时：无人场景下同样能对比 net（A/B 实测需要）。 */
                 s_model_none_cnt++;
+                s_last_infer_ms = (uint32_t)(model_stats.total_us / 1000u);
+                s_last_pre_ms = (uint32_t)(model_stats.preprocess_us / 1000u);
+                s_last_net_ms = (uint32_t)(model_stats.infer_us / 1000u);
+                s_last_post_ms = (uint32_t)(model_stats.postprocess_us / 1000u);
                 s_last_valid_kp = 0u;
                 s_last_box_score = 0.0f;
             }
@@ -1370,12 +1436,12 @@ static void ui_pose_source_task(void *arg)
 
         if (use_model == 0u) {
             if (mock_pose_source_next(&s_mock, &pkt->frame) == 0u) {
-                vTaskDelayUntil(&next, period);
+                ui_infer_delay(&next, period);
                 continue;
             }
         }
         if (pose_eval_process(&s_eval, &pkt->frame, &pkt->filtered, &pkt->eval) == 0u) {
-            vTaskDelayUntil(&next, period);
+            ui_infer_delay(&next, period);
             continue;
         }
 
@@ -1408,7 +1474,7 @@ static void ui_pose_source_task(void *arg)
             (void)app_events_send(s_bus, &rep_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
             (void)app_events_send(s_bus, &set_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
         }
-        vTaskDelayUntil(&next, period);
+        ui_infer_delay(&next, period);
     }
     vTaskDelete(NULL);
 }
@@ -1464,6 +1530,9 @@ void ui_workout_init(void)
     s_prev_frame_count = s_video_frame_count;
     s_log_prev_frames = s_video_frame_count;
     s_disp_fps = 0u;
+    s_pose_fps = 0u;
+    s_prev_pose_seq = s_pose_seq;
+    s_prev_pose_fps = 0u;
     s_render_win = 0u;
     s_video_ppa_cnt = 0u;
     s_video_sw_cnt = 0u;
@@ -1497,16 +1566,30 @@ void ui_workout_init(void)
     s_preview_off = 1u;
     /* 采集任务绑 core0（与 LVGL 同核，仅占 2 ms/66 ms）；推理任务绑 core1，
      * 独占一核跑 ~235 ms 前向，不再阻塞采集与渲染。 */
-    (void)xTaskCreatePinnedToCore(ui_video_grab_task, "video_grab", APP_CFG_UI_MOCK_TASK_STACK,
-                                  NULL, APP_CFG_UI_VIDEO_GRAB_PRIO, &s_grab_task,
-                                  APP_CFG_UI_VIDEO_GRAB_CORE);
-    (void)xTaskCreatePinnedToCore(ui_pose_source_task, "pose_src", APP_CFG_UI_MOCK_TASK_STACK,
-                                  NULL, APP_CFG_UI_MOCK_TASK_PRIO, &s_mock_task,
-                                  APP_CFG_INFER_TASK_CORE);
+    const BaseType_t grab_ok = xTaskCreatePinnedToCore(ui_video_grab_task, "video_grab",
+                                                       APP_CFG_UI_MOCK_TASK_STACK, NULL,
+                                                       APP_CFG_UI_VIDEO_GRAB_PRIO, &s_grab_task,
+                                                       APP_CFG_UI_VIDEO_GRAB_CORE);
+    const BaseType_t infer_ok = xTaskCreatePinnedToCore(ui_pose_source_task, "pose_src",
+                                                        APP_CFG_UI_MOCK_TASK_STACK, NULL,
+                                                        APP_CFG_UI_MOCK_TASK_PRIO, &s_mock_task,
+                                                        APP_CFG_INFER_TASK_CORE);
+    if (grab_ok != pdPASS || infer_ok != pdPASS) {
+        ESP_LOGE(TAG, "task create failed: video_grab=%d pose_src=%d",
+                 (int)grab_ok, (int)infer_ok);
+    }
     ESP_LOGI(TAG, "ui workout ready (timer %u ms @ %u fps, model_ready=%u slots=%u queue=%u)",
              (unsigned)period_ms, (unsigned)APP_CFG_UI_VIDEO_FPS,
              (unsigned)s_model_ready, (unsigned)UI_FRAME_SLOTS,
              (unsigned)APP_CFG_UI_WORKOUT_QUEUE_LEN);
+
+#if APP_CFG_UI_AUTOSTART_TRAINING
+    /* 仅实测用：延迟到 LVGL 定时器（LVGL 上下文）里再切页并开始训练。
+     * 不能在 init 里直接调 ui_workout_show_running()：那是 main 任务上下文，
+     * 非线程安全地调用 lv_screen_load() 会让 LVGL 线程卡住（表现为 draw=0、
+     * 采集不发布帧）。见 ui_timer_cb 开头的 s_autostart_pending 处理。 */
+    s_autostart_pending = 1u;
+#endif
 }
 
 void ui_workout_deinit(void)

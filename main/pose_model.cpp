@@ -170,9 +170,12 @@ extern "C" int32_t pose_model_init(void)
              (double)APP_CFG_BOX_SCORE_MIN, (double)APP_CFG_NMS_THRESH,
              (unsigned)APP_CFG_TOPK, (double)s_mean[0], (double)s_std[0]);
     ESP_LOGW(TAG, "normalization comes from app_config.h defaults; verify against model metadata before production");
-    /* 启动时按耗时降序打印每层 latency + 内存摘要，定位 ~250ms/帧 的热点层
-     * （怀疑 unaligned 慢速内核变体）。一次性开销约一帧推理时间。 */
+    /* 启动时按耗时降序打印每层 latency + 内存摘要，定位热点换算子。
+     * 默认关闭（APP_CFG_MODEL_PROFILE_AUTO=0）：逐行打印会占满一个核约 5 秒，
+     * 触发 task_wdt（IDLE 饿死）并让开机画面闪一下。 */
+#if APP_CFG_MODEL_PROFILE_AUTO
     s_model->profile(true);
+#endif
     return POSE_MODEL_OK;
 }
 

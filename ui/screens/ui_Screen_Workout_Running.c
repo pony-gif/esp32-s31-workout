@@ -28,8 +28,9 @@ lv_obj_t * ui_Running_Hold_Value = NULL;
 lv_obj_t * ui_Running_Pass_Value = NULL;
 lv_obj_t * ui_Running_Error_Label = NULL;
 lv_obj_t * ui_Running_Status_Label = NULL;   /* 兼容保留，不再创建 */
-/* 顶部系统状态单行数值 label（仅 fps / person） */
+/* 顶部系统状态单行数值 label（fps / pose / person） */
 lv_obj_t * ui_Running_Fps_Value = NULL;
+lv_obj_t * ui_Running_PoseFps_Value = NULL;
 lv_obj_t * ui_Running_Person_Value = NULL;
 /* 画布顶层提示与倒计时大字（创建在 canvas 之后，天然盖在视频上） */
 lv_obj_t * ui_Running_Hint_Label = NULL;
@@ -164,9 +165,9 @@ void ui_Screen_Workout_Running_screen_init(void)
     lv_obj_set_style_radius(ui_Running_Canvas, APP_CFG_UI_SKIN_RADIUS, 0);
     s_canvas_stride = lv_draw_buf_width_to_stride(canvas_w, LV_COLOR_FORMAT_RGB565);
     const size_t buf_bytes = (size_t)s_canvas_stride * (size_t)canvas_h;
-    /* 64 字节对齐：训练页视频缩放走 PPA SRM 时直接写这块画布缓冲，
-     * PPA 对源/目标缓冲都有对齐要求（见 APP_CFG_UI_VIDEO_PPA_SCALE）。 */
-    s_canvas_buf = (uint8_t *)heap_caps_aligned_calloc(64, 1, buf_bytes,
+    /* 64 字节对齐 + 多留 64B：训练页视频缩放走 PPA SRM 时直接写这块画布缓冲，
+     * PPA 要求地址与 buffer_size 都按 cache line 对齐（msync 时 size 会向上取整）。 */
+    s_canvas_buf = (uint8_t *)heap_caps_aligned_calloc(64, 1, buf_bytes + 64u,
                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_canvas_buf != NULL) {
         lv_canvas_set_buffer(ui_Running_Canvas, s_canvas_buf,
@@ -202,21 +203,32 @@ void ui_Screen_Workout_Running_screen_init(void)
                                 APP_CFG_UI_INFO_X_PX + 4, 8,
                                 APP_CFG_UI_INFO_W_PX - 8, 30);
     {
+        /* 一行放三个数值：fps（画面/采集）、pose（骨架）、person（置信度）。
+         * 右侧面板可用宽度 312px（484..796），下面每段宽度都已按此压缩。 */
         lv_obj_t *k = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SYS_FPS,
-                                            UI_INFO_KEY_X, 14, 60, 20);
+                                            UI_INFO_KEY_X, 14, 34, 20);
         lv_obj_set_style_text_font(k, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(k, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
         ui_Running_Fps_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0",
-                                                     UI_INFO_KEY_X + 58, 14, 60, 20);
+                                                     UI_INFO_KEY_X + 34, 14, 38, 20);
         lv_obj_set_style_text_font(ui_Running_Fps_Value, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(ui_Running_Fps_Value, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
 
+        lv_obj_t *pk = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SYS_POSE,
+                                             UI_INFO_KEY_X + 76, 14, 46, 20);
+        lv_obj_set_style_text_font(pk, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(pk, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
+        ui_Running_PoseFps_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0",
+                                                         UI_INFO_KEY_X + 122, 14, 38, 20);
+        lv_obj_set_style_text_font(ui_Running_PoseFps_Value, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(ui_Running_PoseFps_Value, lv_color_hex(APP_CFG_UI_SKIN_OK), 0);
+
         lv_obj_t *p = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SYS_PERSON,
-                                            UI_INFO_KEY_X + 124, 14, 72, 20);
+                                            UI_INFO_KEY_X + 164, 14, 62, 20);
         lv_obj_set_style_text_font(p, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(p, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
         ui_Running_Person_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0.00",
-                                                        UI_INFO_KEY_X + 194, 14, 76, 20);
+                                                        UI_INFO_KEY_X + 224, 14, 68, 20);
         lv_obj_set_style_text_font(ui_Running_Person_Value, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(ui_Running_Person_Value, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
     }
@@ -299,6 +311,7 @@ void ui_Screen_Workout_Running_screen_destroy(void)
     ui_Running_Error_Label = NULL;
     ui_Running_Status_Label = NULL;
     ui_Running_Fps_Value = NULL;
+    ui_Running_PoseFps_Value = NULL;
     ui_Running_Person_Value = NULL;
     ui_Running_Hint_Label = NULL;
     ui_Running_Countdown_Label = NULL;

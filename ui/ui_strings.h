@@ -46,8 +46,9 @@
 #define UI_STR_BTN_END            "end"
 #define UI_STR_COUNTDOWN          "start in %u s"
 #define UI_STR_VOICE_MOCK         "wake: mock"
-/* 顶部系统状态单行标签：只保留 fps 与 person */
+/* 顶部系统状态单行标签：fps（采集/画面）、pose（骨架）、person */
 #define UI_STR_SYS_FPS            "fps"
+#define UI_STR_SYS_POSE           "pose"
 #define UI_STR_SYS_PERSON         "person"
 #define UI_STR_NO_ERROR           "ok"
 #define UI_STR_LOW_CONF           "low confidence"

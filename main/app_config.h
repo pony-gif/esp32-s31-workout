@@ -171,6 +171,20 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #define APP_CFG_UI_VIDEO_GRAB_CORE      (0)      /* 采集任务绑核 0，与 LVGL 渲染同核 */
 /* 推理任务绑核：235 ms 的前向独占一个核，避免拖慢采集/渲染。 */
 #define APP_CFG_INFER_TASK_CORE         (1)
+/* 性能实测辅助：1 = 开机直接进入训练页并开始推理（跳过触摸交互）。
+ * 仅用于自动化测帧率/推理耗时；交付固件必须为 0。 */
+#define APP_CFG_UI_AUTOSTART_TRAINING   (0u)
+/* 推理链路逐轮诊断（[infer] 日志）：默认关闭；排查「有帧拿不到 / 单轮过慢」时改 1。 */
+#define APP_CFG_UI_INFER_DIAG           (0u)
+/* 启动时是否打印 ESP-DL 每层 latency（dl::Model::profile(true)）。
+ * 默认关闭：那 1300+ 行日志会占满 core1 约 5 秒，触发 task_wdt 并让开机画面闪一下。
+ * 需要做算子级性能分析时临时改 1。
+ *
+ * A/B 实测结论（2026-11-22，本板）：
+ *   CONFIG_SPIRAM_RODATA=y (默认)  -> net ≈ 283~291 ms
+ *   CONFIG_SPIRAM_RODATA=n         -> net ≈ 1972 ms（慢约 7 倍，常量回 80MHz flash）
+ * 因此 SPIRAM_RODATA / SPIRAM_XIP_FROM_PSRAM 都应保持 y，不要为省 IRAM 关掉它们。 */
+#define APP_CFG_MODEL_PROFILE_AUTO      (0u)
 #define APP_CFG_UI_INFO_X_PX            (480)    /* 单位: px；右侧参数区起点 x(=视频框右边界) */
 #define APP_CFG_UI_INFO_W_PX            (320)    /* 单位: px；右侧参数区宽度(800-480) */
 #define APP_CFG_UI_DOT_RADIUS_PX        (3u)     /* 单位: px；[初值待标定] 关键点圆点半径 */
