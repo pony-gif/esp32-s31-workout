@@ -248,6 +248,75 @@ static void factory_camera_store_direct_snapshot(factory_camera_t *camera,
     xSemaphoreGive(camera->lock);
 }
 
+#if APP_CFG_CAMERA_PPA_ENABLE
+/* 无锁版软件快照：逐像素水平镜像+字节交换，与 store_direct_snapshot 一致，
+ * 但不取 camera->lock，供已持锁的 PPA 回退路径调用，避免锁内重入死锁。 */
+static void factory_camera_store_snapshot_locked(factory_camera_t *camera,
+                                                 const uint8_t *src, uint32_t src_stride,
+                                                 uint32_t width, uint32_t height,
+                                                 bool swap_bytes)
+{
+    if (!camera || !camera->source_buf || !src || src_stride == 0u ||
+        width != FACTORY_CAMERA_PREVIEW_WIDTH || height != FACTORY_CAMERA_PREVIEW_HEIGHT) {
+        return;
+    }
+    uint8_t *dst = (uint8_t *)camera->source_buf;
+    const uint32_t dst_stride = width * (uint32_t)sizeof(uint16_t);
+
+    for (uint32_t y = 0u; y < height; ++y) {
+        uint8_t *dst_row = dst + y * dst_stride;
+        const uint8_t *src_row = src + y * src_stride;
+        for (uint32_t x = 0u; x < width; ++x) {
+            const uint8_t *src_pixel = src_row + (width - 1u - x) * sizeof(uint16_t);
+            factory_camera_write_rgb565_pixel(dst_row + x * sizeof(uint16_t), src_pixel, swap_bytes);
+        }
+    }
+    camera->frame_width = width;
+    camera->frame_height = height;
+}
+
+/* PPA 硬件快照：水平镜像(mirror_x) + 字节序转换(byte_swap)，输出到 source_buf，
+ * 与软件快照逐像素等价，供模型/UI 取正立画面。调用方须持有 camera->lock。 */
+static esp_err_t factory_camera_snapshot_ppa(factory_camera_t *camera, const void *src)
+{
+    const uint32_t w = FACTORY_CAMERA_PREVIEW_WIDTH;
+    const uint32_t h = FACTORY_CAMERA_PREVIEW_HEIGHT;
+    ppa_srm_oper_config_t srm_config = {
+        .in = {
+            .buffer = src,
+            .pic_w = w,
+            .pic_h = h,
+            .block_w = w,
+            .block_h = h,
+            .block_offset_x = 0,
+            .block_offset_y = 0,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .out = {
+            .buffer = camera->source_buf,
+            .buffer_size = (size_t)w * h * sizeof(uint16_t),
+            .pic_w = w,
+            .pic_h = h,
+            .block_offset_x = 0,
+            .block_offset_y = 0,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = 1.0f,
+        .scale_y = 1.0f,
+        .mirror_x = true,
+        .byte_swap = true,
+        .mode = PPA_TRANS_MODE_BLOCKING,
+    };
+    esp_err_t ret = ppa_do_scale_rotate_mirror(camera->ppa_srm, &srm_config);
+    if (ret == ESP_OK) {
+        camera->frame_width = w;
+        camera->frame_height = h;
+    }
+    return ret;
+}
+#endif /* APP_CFG_CAMERA_PPA_ENABLE */
+
 static esp_err_t factory_camera_ppa_srm(factory_camera_t *camera,
                                         const void *src,
                                         uint32_t src_w,
@@ -412,12 +481,14 @@ static void factory_camera_task(void *arg)
         .xclk_freq_hz = BSP_CAMERA_DEFAULT_XCLK_FREQ_HZ,
     };
 
-    if (!FACTORY_CAMERA_PREVIEW_DIRECT) {
-        ret = factory_camera_register_ppa(camera);
-        if (ret != ESP_OK) {
-            goto cleanup;
-        }
+#if APP_CFG_CAMERA_PPA_ENABLE
+    /* PPA 注册失败不中止预览：快照自动回退软件逐像素。 */
+    ret = factory_camera_register_ppa(camera);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "PPA SRM registration failed, snapshot falls back to software");
+        ret = ESP_OK;
     }
+#endif
     ret = factory_camera_alloc_buffers(camera);
     if (ret != ESP_OK) {
         goto cleanup;
@@ -530,9 +601,28 @@ static void factory_camera_task(void *arg)
             const uint32_t frame_src_stride = format.bytesperline
                                                   ? format.bytesperline
                                                   : (uint32_t)(format.width * sizeof(uint16_t));
-            factory_camera_store_direct_snapshot(camera, (const uint8_t *)frame.data,
-                                                frame_src_stride, format.width, format.height,
-                                                config.pixel_format == BSP_CAMERA_PIXEL_FORMAT_RGB565_BE);
+            const bool frame_swap_bytes = (config.pixel_format == BSP_CAMERA_PIXEL_FORMAT_RGB565_BE);
+#if APP_CFG_CAMERA_PPA_ENABLE
+            if (camera->ppa_srm && format.bytesperline == 0u && frame_swap_bytes) {
+                /* PPA 要求源为紧凑 RGB565（stride=width*2）且需字节交换（BE），
+                 * 否则回退软件。 */
+                xSemaphoreTake(camera->lock, portMAX_DELAY);
+                esp_err_t snap_ret = factory_camera_snapshot_ppa(camera, frame.data);
+                if (snap_ret != ESP_OK) {
+                    ESP_LOGW(TAG, "Snapshot PPA failed (%s), fallback software",
+                             esp_err_to_name(snap_ret));
+                    factory_camera_store_snapshot_locked(camera, (const uint8_t *)frame.data,
+                                                         frame_src_stride, format.width, format.height,
+                                                         frame_swap_bytes);
+                }
+                xSemaphoreGive(camera->lock);
+            } else
+#endif
+            {
+                factory_camera_store_direct_snapshot(camera, (const uint8_t *)frame.data,
+                                                    frame_src_stride, format.width, format.height,
+                                                    frame_swap_bytes);
+            }
         }
 #endif
 

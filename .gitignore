@@ -13,6 +13,7 @@ sdkconfig.old
 # ---- debug logs, serial captures and scratch files ----
 *.log
 monitor_*.txt
+日志/
 *.exit
 __pycache__/
 *.pyc

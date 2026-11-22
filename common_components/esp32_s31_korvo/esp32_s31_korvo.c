@@ -1272,6 +1272,14 @@ esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_hand
         .data_width = BSP_LCD_DATA_WIDTH,
         .in_color_format = LCD_COLOR_FMT_RGB565,
         .num_fbs = num_fbs,
+        /* bounce 恢复（2026-11-22 晚）：纯 fb 在训练负载下 underrun 回归（109 次）
+         * 导致快速漂移；bounce 能杜绝 underrun，但需要 VSYNC 相位重锚（见
+         * components/esp_lcd/rgb/esp_lcd_panel_rgb.c 的 [PROJECT PATCH]）。 */
+        /* 2 行 * 800 px * 2 B = 3200 B：满足 fb_size % bb_size == 0
+         * （768000/3200 = 240 次 EOF/帧，偶数，bounce 双缓冲奇偶性安全），
+         * 也是 dma_burst_size(128) 的整数倍（25 个 burst）。
+         * VSYNC 重锚的残余误差 = 1 个 bounce 缓冲 = 2 行，5 行会肉眼看得出。 */
+        .bounce_buffer_size_px = 2 * BSP_LCD_H_RES,
         .dma_burst_size = 128,
         .hsync_gpio_num = BSP_LCD_HSYNC,
         .vsync_gpio_num = BSP_LCD_VSYNC,

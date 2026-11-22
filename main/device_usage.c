@@ -12,7 +12,9 @@
 #include "device_usage.h"
 
 #include "app_config.h"
+#include "bsp/esp32_s31_korvo.h"
 #include "esp_heap_caps.h"
+#include "esp_lcd_panel_rgb.h"
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
@@ -115,6 +117,18 @@ static void usage_timer_cb(void *arg)
 {
     (void)arg;
     device_usage_print_periodic();
+#if CONFIG_IDF_TARGET_ESP32S31
+    /* bounce 相位诊断（见 esp_lcd override）：期望 eof=fb_size/bb_size（2 行 bounce 时为
+     * 240）、pos 每帧回到 0 或 <= 1 个 bounce 缓冲、anchors 随 frames 同步增长。 */
+    esp_lcd_panel_handle_t panel = bsp_display_get_panel();
+    if (panel != NULL) {
+        uint32_t d[8] = {0};
+        esp_lcd_rgb_panel_dbg_get(d);
+        ESP_LOGI(TAG, "[lcd.dbg] frames=%u eof(min/last/max)=%u/%u/%u pos=%u bb_fb=%u cur_fb=%u anchor=%u",
+                 (unsigned)d[0], (unsigned)d[1], (unsigned)d[2], (unsigned)d[3],
+                 (unsigned)d[4], (unsigned)d[5], (unsigned)d[6], (unsigned)d[7]);
+    }
+#endif
 }
 
 void device_usage_start_periodic(void)

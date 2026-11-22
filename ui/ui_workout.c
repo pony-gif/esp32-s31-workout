@@ -72,6 +72,13 @@ static pose_frame_t s_last_frame;
 static uint8_t s_has_frame;
 static uint8_t s_video_logged;
 static uint32_t s_video_frame_count;
+/* 画布内容签名：帧索引 + 帧计数 + 骨架有无。三者都没变时画布内容必然不变，
+ * 跳过整幅 450x450 软件 blit + 骨架绘制 + invalidate（推理只有 ~1-10fps，
+ * 而本定时器 15fps，原来每 tick 都重复渲染同一帧，纯耗 CPU 与 PSRAM 带宽）。 */
+static uint8_t s_render_sig_valid;
+static uint8_t s_render_sig_idx;
+static uint32_t s_render_sig_count;
+static uint8_t s_render_sig_has_frame;
 static int16_t s_map_x[APP_CFG_UI_CANVAS_W_PX];
 static int16_t s_map_y[APP_CFG_UI_CANVAS_H_PX];
 static int32_t s_view_x0, s_view_y0, s_view_w, s_view_h;
@@ -93,6 +100,10 @@ static volatile uint32_t s_model_none_cnt;
 static volatile float    s_last_box_score;
 static volatile uint8_t  s_last_valid_kp;
 static volatile uint32_t s_last_infer_ms;
+/* 分段耗时（pre=预处理 net=模型推理 post=后处理），定位 250ms 瓶颈用 */
+static volatile uint32_t s_last_pre_ms;
+static volatile uint32_t s_last_net_ms;
+static volatile uint32_t s_last_post_ms;
 static ui_state_t s_state;
 static ui_workout_result_t s_result;
 static lv_timer_t *s_timer;
@@ -469,6 +480,15 @@ static void ui_render_video_and_pose(void)
     s_draw_stride = stride;
 
     const uint8_t idx = s_display_idx;
+    if (s_render_sig_valid != 0u && idx == s_render_sig_idx &&
+        s_video_frame_count == s_render_sig_count && s_has_frame == s_render_sig_has_frame) {
+        return; /* 内容未变化：画布保持上一帧，无需重绘 */
+    }
+    s_render_sig_valid = 1u;
+    s_render_sig_idx = idx;
+    s_render_sig_count = s_video_frame_count;
+    s_render_sig_has_frame = s_has_frame;
+
     uint8_t have_video = 0u;
     if (idx < 2u && s_pose_frames[idx] != NULL &&
         s_frame_w[idx] > 0u && s_frame_h[idx] > 0u) {
@@ -754,6 +774,7 @@ void ui_workout_show_running(void)
     memset(s_state.kp_valid, 0, sizeof(s_state.kp_valid));
     s_has_frame = 0u;
     s_display_idx = UI_NO_FRAME_IDX;
+    s_render_sig_valid = 0u; /* 进页强制重绘一次 */
 }
 
 void ui_workout_show_result(void)
@@ -979,11 +1000,12 @@ static void ui_log_refresh_stats(uint32_t now_ms)
     const float score = s_last_box_score;
     const uint32_t score_i = (uint32_t)score;
     const uint32_t score_f = ((uint32_t)(score * 100.0f + 0.5f)) % 100u;
-    ESP_LOGI(TAG, "[pose] model=%u hit=%u miss=%u box=%u.%02u kp=%u infer=%ums video=%u/%u evt=%u",
+    ESP_LOGI(TAG, "[pose] model=%u hit=%u miss=%u box=%u.%02u kp=%u infer=%ums(pre=%u net=%u post=%u) video=%u/%u evt=%u",
              (unsigned)s_model_ready,
              (unsigned)s_model_ok_cnt, (unsigned)s_model_none_cnt,
              (unsigned)score_i, (unsigned)score_f,
              (unsigned)s_last_valid_kp, (unsigned)s_last_infer_ms,
+             (unsigned)s_last_pre_ms, (unsigned)s_last_net_ms, (unsigned)s_last_post_ms,
              (unsigned)s_video_ok, (unsigned)s_video_fail,
              (unsigned)s_frame_events);
     s_video_ok = 0u;
@@ -1144,6 +1166,9 @@ static void ui_pose_source_task(void *arg)
                 s_last_box_score = pkt->frame.box_score;
                 s_last_valid_kp = pkt->frame.valid_kp_count;
                 s_last_infer_ms = (uint32_t)(model_stats.total_us / 1000u);
+                s_last_pre_ms = (uint32_t)(model_stats.preprocess_us / 1000u);
+                s_last_net_ms = (uint32_t)(model_stats.infer_us / 1000u);
+                s_last_post_ms = (uint32_t)(model_stats.postprocess_us / 1000u);
             } else {
                 /* 帧里没有人：保留画面，但不画假骨架。 */
                 s_model_none_cnt++;
@@ -1263,6 +1288,9 @@ void ui_workout_init(void)
     s_last_box_score = 0.0f;
     s_last_valid_kp = 0u;
     s_last_infer_ms = 0u;
+    s_last_pre_ms = 0u;
+    s_last_net_ms = 0u;
+    s_last_post_ms = 0u;
     const uint32_t period_ms = 1000u / APP_CFG_UI_VIDEO_FPS;
     s_timer = lv_timer_create(ui_timer_cb, period_ms, NULL);
 

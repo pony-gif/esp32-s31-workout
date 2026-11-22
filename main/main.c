@@ -1420,16 +1420,19 @@ void app_main(void)
         (void)factory_wait_camera_first_frame(&app.camera, UI_CAMERA_FIRST_FRAME_TIMEOUT_MS);
     }
 
-    app.disp = bsp_display_start_with_config(&display_cfg);
-    if (!app.disp) {
-        ESP_LOGE(TAG, "Display start failed");
-        return;
-    }
-    /* ESP-DL YOLO11n-Pose 模型加载；失败时健身 UI 自动回退到 mock 帧。 */
+    /* ESP-DL YOLO11n-Pose 模型加载；失败时健身 UI 自动回退到 mock 帧。
+     * 放在屏幕初始化之前：模型从 flash 搬权重到 PSRAM 的突发流量若与 RGB 面板
+     * 启动窗口重叠，会拖慢 bounce 填充中断、扰乱首帧对齐。先加载完再点屏。 */
     const int32_t model_ret = pose_model_init();
     if (model_ret != POSE_MODEL_OK) {
         ESP_LOGW(TAG, "pose model unavailable (%d): %s; falling back to mock frames",
                  (int)model_ret, pose_model_last_error());
+    }
+
+    app.disp = bsp_display_start_with_config(&display_cfg);
+    if (!app.disp) {
+        ESP_LOGE(TAG, "Display start failed");
+        return;
     }
 
     ESP_ERROR_CHECK(bsp_led_init());

@@ -140,7 +140,11 @@ extern "C" int32_t pose_model_init(void)
     ESP_LOGI(TAG, "loading model from %s ...", pose_model_location());
     /* 工程未启用 CONFIG_COMPILER_CXX_EXCEPTIONS，不能用 try/catch；
      * ESP-IDF 的 new 失败会直接 abort，因此只做 nullptr 检查。 */
-    s_model = new dl::Model(loc, location, 0, dl::MEMORY_MANAGER_GREEDY, nullptr, true);
+    /* max_internal_size=256KB：让 greedy 内存管理器把执行序靠前的热张量（大特征图）
+     * 放进内部 SRAM。profile 热点为 model.0/model.2 等早期卷积（8.1/7.6ms），
+     * 它们的特征图最值钱。内部 RAM 余量实测 186KB/最大块 136KB（draw buffer 已移
+     * PSRAM），256KB 预算后运行期余量约 90KB，仍够小件 DMA 分配。 */
+    s_model = new dl::Model(loc, location, 256 * 1024, dl::MEMORY_MANAGER_GREEDY, nullptr, true);
     if (s_model == nullptr) {
         std::snprintf(s_last_error, sizeof(s_last_error), "dl::Model returned null");
         return POSE_MODEL_ERR_LOAD;
@@ -166,6 +170,9 @@ extern "C" int32_t pose_model_init(void)
              (double)APP_CFG_BOX_SCORE_MIN, (double)APP_CFG_NMS_THRESH,
              (unsigned)APP_CFG_TOPK, (double)s_mean[0], (double)s_std[0]);
     ESP_LOGW(TAG, "normalization comes from app_config.h defaults; verify against model metadata before production");
+    /* 启动时按耗时降序打印每层 latency + 内存摘要，定位 ~250ms/帧 的热点层
+     * （怀疑 unaligned 慢速内核变体）。一次性开销约一帧推理时间。 */
+    s_model->profile(true);
     return POSE_MODEL_OK;
 }
 

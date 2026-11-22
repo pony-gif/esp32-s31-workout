@@ -286,4 +286,12 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * 默认关闭自动 dump；主界面的 "ISP" 按钮仍可按需手动触发。改 1 恢复自动。 */
 #define APP_CFG_ISP_DUMP_AUTO        (0u)
 
+/* ==========================================================================
+ * 摄像头快照 PPA 硬件加速
+ * ========================================================================== */
+/* 1=用 PPA SRM 硬件做快照的水平镜像 + RGB565 字节序转换（替代软件逐像素），
+ * 失败自动回退软件；0=始终走软件逐像素。只影响 source_buf 快照（模型/UI 取帧），
+ * 不影响主屏预览。 */
+#define APP_CFG_CAMERA_PPA_ENABLE    (1u)
+
 #endif /* APP_CONFIG_H */
