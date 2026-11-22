@@ -1,0 +1,52 @@
+menu "Factory demo feature switches"
+
+    comment "产品形态为健身 UI：以下工厂测试功能默认关闭（不编译、不运行）。"
+    comment "恢复某项功能：把对应开关设为 y 重新编译；代码均保留在源码树中。"
+
+    config APP_FACTORY_AUDIO_ENABLE
+        bool "Factory audio service (I2S record/playback test)"
+        default n
+        help
+            工厂屏的录音/回放测试。开启后 I2S TX+RX 常开、常驻音频任务、
+            分配 1.15MB PSRAM 录音缓冲。健身 UI 不消费音频，默认关闭。
+
+    config APP_FACTORY_UVC_ENABLE
+        bool "USB UVC camera preview (factory screen)"
+        default n
+        depends on APP_FACTORY_USB_HID_ENABLE
+        help
+            USB 摄像头预览（MJPEG 软解 + 缩放），画面只显示在工厂屏。
+            USB host 栈由 HID 模块安装，故本开关依赖 USB HID 开关。
+
+    config APP_FACTORY_USB_HID_ENABLE
+        bool "USB HID host test (factory screen)"
+        default n
+        help
+            工厂屏的 USB HID 输入测试。关闭后不安装 USB host 栈。
+
+    config APP_FACTORY_NET_ENABLE
+        bool "WiFi6/BLE/Zigbee/Thread connectivity test screens"
+        default n
+        depends on APP_FACTORY_AUDIO_ENABLE
+        help
+            无线连接测试屏。恢复时除本开关外，还需在 sdkconfig 重新打开
+            CONFIG_ESP_WIFI_ENABLED / CONFIG_BT_ENABLED（见 sdkconfig.defaults
+            中被注释的无线配置段）。
+
+    config APP_MUSIC_PLAYER_ENABLE
+        bool "SD-card MP3 music player (factory screen)"
+        default n
+        depends on APP_FACTORY_AUDIO_ENABLE
+        help
+            工厂屏 Music 按钮进入的 MP3 播放器（minimp3 + FreeType CJK 字体）。
+            恢复时还需在 sdkconfig 重新打开 CONFIG_ESP_LVGL_ADAPTER_ENABLE_FREETYPE
+            与 CONFIG_LV_USE_FREETYPE。
+
+    config APP_ISP_DUMP_ENABLE
+        bool "OV3660 ISP register dump (serial log)"
+        default n
+        help
+            工厂屏 ISP 按钮触发的 sensor 寄存器 dump。关闭后该模块不参与编译；
+            如需自动 dump，还要把 app_config.h 的 APP_CFG_ISP_DUMP_AUTO 改 1。
+
+endmenu

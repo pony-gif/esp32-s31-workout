@@ -155,24 +155,32 @@ void pose_source_set_preview(uint8_t enable)
     }
 }
 
+#if CONFIG_APP_MUSIC_PLAYER_ENABLE
 /* Timestamp (ms) used to delay camera restart after leaving the music player,
  * giving the music player task time to restore the codec (I2S DMA buffers)
  * before the camera allocates its own internal-RAM buffers. */
 static uint32_t s_cam_restore_ms = 0;
+#endif
 
 static const lv_color_t COLOR_BG = LV_COLOR_MAKE(0x07, 0x12, 0x22);
 static const lv_color_t COLOR_PANEL = LV_COLOR_MAKE(0x10, 0x1F, 0x32);
 static const lv_color_t COLOR_PANEL_CAMERA = LV_COLOR_MAKE(0x14, 0x26, 0x3D);
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE
 static const lv_color_t COLOR_PANEL_AUDIO = LV_COLOR_MAKE(0x12, 0x24, 0x36);
+#endif
 static const lv_color_t COLOR_PANEL_BUTTONS = LV_COLOR_MAKE(0x11, 0x21, 0x33);
+#if CONFIG_APP_FACTORY_USB_HID_ENABLE
 static const lv_color_t COLOR_PANEL_USB = LV_COLOR_MAKE(0x12, 0x22, 0x34);
+#endif
 static const lv_color_t COLOR_PANEL_STORAGE = LV_COLOR_MAKE(0x11, 0x23, 0x35);
 static const lv_color_t COLOR_TEXT = LV_COLOR_MAKE(0xF4, 0xF5, 0xF7);
 static const lv_color_t COLOR_MUTED = LV_COLOR_MAKE(0x9E, 0xAE, 0xBF);
 static const lv_color_t COLOR_ACCENT = LV_COLOR_MAKE(0xFF, 0x8A, 0x5B);
 static const lv_color_t COLOR_SKY = LV_COLOR_MAKE(0x61, 0xA8, 0xFF);
 static const lv_color_t COLOR_STATE_OK = LV_COLOR_MAKE(0x12, 0x4B, 0x38);
+#if CONFIG_APP_FACTORY_USB_HID_ENABLE
 static const lv_color_t COLOR_STATE_WARN = LV_COLOR_MAKE(0x5A, 0x44, 0x12);
+#endif
 static const lv_color_t COLOR_STATE_ERR = LV_COLOR_MAKE(0x58, 0x20, 0x26);
 static const lv_color_t COLOR_STATE_IDLE = LV_COLOR_MAKE(0x17, 0x42, 0x6A);
 
@@ -233,6 +241,7 @@ static const char *factory_button_event_name(button_event_t event)
     }
 }
 
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE
 static const char *factory_audio_state_name(factory_audio_state_t state)
 {
     switch (state) {
@@ -248,6 +257,7 @@ static const char *factory_audio_state_name(factory_audio_state_t state)
         return "Unknown";
     }
 }
+#endif /* CONFIG_APP_FACTORY_AUDIO_ENABLE */
 
 static const char *factory_camera_short_status(const factory_camera_snapshot_t *camera)
 {
@@ -263,6 +273,7 @@ static const char *factory_camera_short_status(const factory_camera_snapshot_t *
     return "IDLE";
 }
 
+#if CONFIG_APP_FACTORY_UVC_ENABLE
 static const char *factory_uvc_short_status(const factory_uvc_snapshot_t *uvc)
 {
     if (uvc->state == FACTORY_UVC_STATE_ERROR) {
@@ -276,6 +287,7 @@ static const char *factory_uvc_short_status(const factory_uvc_snapshot_t *uvc)
     }
     return "IDLE";
 }
+#endif /* CONFIG_APP_FACTORY_UVC_ENABLE */
 
 static int factory_button_map_index(bsp_button_t button)
 {
@@ -488,6 +500,7 @@ static void factory_button_event_cb(void *button_handle, void *user_data)
     } else if (event == BUTTON_SINGLE_CLICK) {
         /* 第 1 段：ADC 按键统一转成 sys_event_t 投递给 UI，按键任务不操作控件。 */
         ui_workout_on_hw_button((int)button, (int)event);
+#if CONFIG_APP_MUSIC_PLAYER_ENABLE
         /* While the music player screen is active, vol+ / vol- adjust volume. */
         if (app->music_player_initialized && app->music_player.screen &&
             (button == BSP_BUTTON_VOLUP || button == BSP_BUTTON_VOLDOWN)) {
@@ -510,6 +523,7 @@ static void factory_button_event_cb(void *button_handle, void *user_data)
                 ESP_LOGI(TAG, "Music volume -> %d", vol);
             }
         }
+#endif /* CONFIG_APP_MUSIC_PLAYER_ENABLE */
     }
 }
 
@@ -597,6 +611,7 @@ static lv_obj_t *factory_create_compact_card(lv_obj_t *parent, lv_coord_t x, lv_
     return card;
 }
 
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE
 static void on_audio_button(lv_event_t *e)
 {
     factory_demo_app_t *app = (factory_demo_app_t *)lv_event_get_user_data(e);
@@ -618,7 +633,9 @@ static void on_audio_button(lv_event_t *e)
         ESP_LOGW(TAG, "Audio button action failed (%s)", esp_err_to_name(ret));
     }
 }
+#endif /* CONFIG_APP_FACTORY_AUDIO_ENABLE */
 
+#if CONFIG_APP_MUSIC_PLAYER_ENABLE
 static void on_music_player_button(lv_event_t *e)
 {
     factory_demo_app_t *app = (factory_demo_app_t *)lv_event_get_user_data(e);
@@ -679,7 +696,9 @@ static void on_music_player_button(lv_event_t *e)
 
     factory_app_set_sd_status(app, "Music player ready");
 }
+#endif /* CONFIG_APP_MUSIC_PLAYER_ENABLE */
 
+#if CONFIG_APP_FACTORY_NET_ENABLE
 /* 进入连接测试前: 安全停止音乐播放器播放, 避免与后续网络测试冲突。
  * 注意: 不重置 music_player_initialized, 以免再次进入 Music 时 FreeType
  * 为 CJK 字体重复创建 face (旧 face 未释放会崩溃)。音频 I2S 永不释放, 句柄有效。 */
@@ -689,12 +708,14 @@ static void factory_app_prepare_net_test(factory_demo_app_t *app)
         return;
     }
 
+#if CONFIG_APP_MUSIC_PLAYER_ENABLE
     if (app->music_player_initialized) {
         ESP_LOGI(TAG, "Preparing net test: stopping music player playback");
         factory_music_player_stop(&app->music_player);
         /* 等待播放任务完成 codec 清理并自删 (任务栈 24KB 同时释放) */
         vTaskDelay(pdMS_TO_TICKS(500));
     }
+#endif
 
     factory_audio_stop(&app->audio);
 }
@@ -726,6 +747,7 @@ static void on_thread_button(lv_event_t *e)
     factory_app_prepare_net_test(app);
     factory_net_show(FACTORY_NET_THREAD);
 }
+#endif /* CONFIG_APP_FACTORY_NET_ENABLE */
 
 static void on_button_led_clicked(lv_event_t *e)
 {
@@ -745,6 +767,7 @@ static void on_button_led_clicked(lv_event_t *e)
     factory_update_button_led_ui_now(s_app);
 }
 
+#if CONFIG_APP_ISP_DUMP_ENABLE
 /* OV3660 ISP 参数 dump：把 sensor 内部 ISP 寄存器（初始化值 + 运行值 + 可直接粘贴的
  * 寄存器表）打印到串口日志，便于在别家 OV3660 模组上复刻同样的画质配置。
  * 只有 DVP 设备已被 camera task 打开时才允许读取：否则应用层会成为第一个 open 者，
@@ -769,7 +792,9 @@ static void on_camera_isp_dump_button(lv_event_t *e)
     factory_isp_dump_log(FACTORY_ISP_DUMP_STAGE_ON_DEMAND);
     factory_app_set_sd_status(app, "ISP dump -> serial log");
 }
+#endif /* CONFIG_APP_ISP_DUMP_ENABLE */
 
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE || CONFIG_APP_MUSIC_PLAYER_ENABLE
 static lv_obj_t *factory_create_action_button(lv_obj_t *parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h,
                                               const char *text, lv_event_cb_t cb, void *user_data, lv_color_t color)
 {
@@ -792,6 +817,7 @@ static lv_obj_t *factory_create_action_button(lv_obj_t *parent, lv_coord_t x, lv
     lv_obj_center(label);
     return btn;
 }
+#endif /* AUDIO || MUSIC_PLAYER */
 
 static lv_obj_t *factory_create_button_led_key(lv_obj_t *parent, int index, lv_coord_t x, lv_coord_t y)
 {
@@ -880,20 +906,32 @@ static void factory_ui_refresh_now(factory_demo_app_t *app)
         return;
     }
 
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE
     factory_audio_snapshot_t audio = {0};
+#endif
     factory_camera_snapshot_t camera = {0};
+#if CONFIG_APP_FACTORY_UVC_ENABLE
     factory_uvc_snapshot_t uvc = {0};
+#endif
+#if CONFIG_APP_FACTORY_USB_HID_ENABLE
     factory_usb_hid_snapshot_t usb_hid = {0};
+#endif
     char button_status[UI_STATUS_TEXT_LEN];
     char sd_status[UI_STATUS_TEXT_LEN];
     char led_name[UI_LED_NAME_LEN];
     bool hw_button_pressed[UI_HW_BUTTON_COUNT];
     int active_led_button;
 
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE
     factory_audio_get_snapshot(&app->audio, &audio);
+#endif
     factory_camera_get_snapshot(&app->camera, &camera);
+#if CONFIG_APP_FACTORY_UVC_ENABLE
     factory_uvc_get_snapshot(&app->uvc, &uvc);
+#endif
+#if CONFIG_APP_FACTORY_USB_HID_ENABLE
     factory_usb_hid_get_snapshot(&app->usb_hid, &usb_hid);
+#endif
 
     xSemaphoreTake(app->lock, portMAX_DELAY);
     strlcpy(button_status, app->button_status, sizeof(button_status));
@@ -909,6 +947,7 @@ static void factory_ui_refresh_now(factory_demo_app_t *app)
                           camera.frame_width ? camera.frame_width : UI_CAMERA_FRAME_WIDTH,
                           camera.frame_height ? camera.frame_height : UI_CAMERA_FRAME_HEIGHT);
 
+#if CONFIG_APP_FACTORY_UVC_ENABLE
     /* USB camera area: keep the "Camera" placeholder text until the first USB
      * frame arrives, then reveal the live image and show the status. */
     if (app->uvc_placeholder) {
@@ -924,7 +963,9 @@ static void factory_ui_refresh_now(factory_demo_app_t *app)
                               factory_uvc_short_status(&uvc),
                               uvc.status);
     }
+#endif /* CONFIG_APP_FACTORY_UVC_ENABLE */
 
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE
     if (app->audio_play_pending && audio.state == FACTORY_AUDIO_STATE_IDLE && audio.recorded_size > 0) {
         app->audio_play_pending = false;
         factory_audio_start_playback(&app->audio);
@@ -945,6 +986,7 @@ static void factory_ui_refresh_now(factory_demo_app_t *app)
         if (audio_pct > 100) audio_pct = 100;
     }
     lv_bar_set_value(app->audio_progress, audio_pct, LV_ANIM_OFF);
+#endif /* CONFIG_APP_FACTORY_AUDIO_ENABLE */
 
     const char *sd_state = factory_sd_short_status(sd_status);
     lv_color_t sd_color;
@@ -961,6 +1003,7 @@ static void factory_ui_refresh_now(factory_demo_app_t *app)
         lv_label_set_text(app->storage_status_label, sd_status);
     }
 
+#if CONFIG_APP_FACTORY_USB_HID_ENABLE
     lv_color_t usb_color;
     switch (usb_hid.state) {
     case FACTORY_USB_HID_STATE_CONNECTED:
@@ -978,11 +1021,13 @@ static void factory_ui_refresh_now(factory_demo_app_t *app)
     lv_label_set_text_fmt(app->usb_hid_input_label, "Input:%"PRIu32"  %s",
                           usb_hid.input_count,
                           usb_hid.last_input);
+#endif /* CONFIG_APP_FACTORY_USB_HID_ENABLE */
 
     factory_update_button_led_ui(app, hw_button_pressed, active_led_button);
 
     lv_label_set_text_fmt(app->button_status_label, "%s | LED: %s", button_status, led_name);
 
+#if CONFIG_APP_MUSIC_PLAYER_ENABLE
     /* If the user has been in the music player (camera was stopped to free
      * internal RAM) and is now back on the factory screen, restart the preview.
      * Delay by ~1 s so the music player task can finish restoring the codec
@@ -1002,6 +1047,7 @@ static void factory_ui_refresh_now(factory_demo_app_t *app)
     } else {
         s_cam_restore_ms = 0;
     }
+#endif /* CONFIG_APP_MUSIC_PLAYER_ENABLE */
 }
 
 static void factory_ui_create(factory_demo_app_t *app)
@@ -1033,6 +1079,7 @@ static void factory_ui_create(factory_demo_app_t *app)
                                            "LCD/Camera/Audio/SD",
                                            COLOR_PANEL);
 
+#if CONFIG_APP_FACTORY_NET_ENABLE
     /* Header 操作按钮: wifi6 / BLE5.4 / Zigbee / Thread */
     static const struct {
         const char *text;
@@ -1069,6 +1116,8 @@ static void factory_ui_create(factory_demo_app_t *app)
         lv_label_set_text(btn_label, header_btns[i].text);
         lv_obj_center(btn_label);
     }
+#endif /* CONFIG_APP_FACTORY_NET_ENABLE */
+    (void)header; /* 网络测试按钮关闭时 header 卡片无其他引用 */
 
     lv_obj_t *camera_card = lv_obj_create(scr);
     lv_obj_set_pos(camera_card, 24, UI_MAIN_ROW_Y);
@@ -1115,6 +1164,7 @@ static void factory_ui_create(factory_demo_app_t *app)
     lv_obj_center(app->camera_canvas);
     lv_obj_move_foreground(camera_frame_tag);
 
+#if CONFIG_APP_ISP_DUMP_ENABLE
     /* ---------- ISP dump 按钮（右上角，点击后把 sensor ISP 寄存器打到串口日志） ---------- */
     lv_obj_t *isp_dump_btn = lv_btn_create(camera_frame);
     lv_obj_set_size(isp_dump_btn, UI_CAMERA_ISP_BUTTON_W, UI_CAMERA_ISP_BUTTON_H);
@@ -1134,6 +1184,7 @@ static void factory_ui_create(factory_demo_app_t *app)
     lv_label_set_text(isp_dump_btn_label, "ISP");
     lv_obj_center(isp_dump_btn_label);
     lv_obj_move_foreground(isp_dump_btn);
+#endif /* CONFIG_APP_ISP_DUMP_ENABLE */
 
     app->camera_status_label = lv_label_create(camera_frame);
     lv_obj_set_width(app->camera_status_label, 180);
@@ -1145,6 +1196,7 @@ static void factory_ui_create(factory_demo_app_t *app)
     lv_obj_move_foreground(app->camera_status_label);
 
 
+#if CONFIG_APP_FACTORY_UVC_ENABLE
     /* ---------- Right: USB camera (UVC) canvas (new, 240x240) ---------- */
     lv_obj_t *uvc_frame = lv_obj_create(camera_card);
     lv_obj_set_pos(uvc_frame, UI_CAMERA_FRAME_WIDTH + 12, 0);
@@ -1210,7 +1262,9 @@ static void factory_ui_create(factory_demo_app_t *app)
     lv_obj_align(app->uvc_status_label, LV_ALIGN_BOTTOM_LEFT, 8, -6);
     lv_label_set_text(app->uvc_status_label, "USB: IDLE");
     lv_obj_move_foreground(app->uvc_status_label);
+#endif /* CONFIG_APP_FACTORY_UVC_ENABLE */
 
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE
     lv_obj_t *audio_card = factory_create_card(scr, UI_RIGHT_COL_X, UI_MAIN_ROW_Y, UI_RIGHT_COL_W, 160,
                                                "Audio Test",
                                                NULL,
@@ -1236,6 +1290,7 @@ static void factory_ui_create(factory_demo_app_t *app)
     lv_obj_set_style_text_color(app->audio_status_label, COLOR_MUTED, 0);
     lv_label_set_text(app->audio_status_label, "Idle");
     lv_obj_set_pos(app->audio_status_label, 0, 100);
+#endif /* CONFIG_APP_FACTORY_AUDIO_ENABLE */
 
     app->storage_card = factory_create_card(scr, UI_RIGHT_COL_X, 286, UI_RIGHT_COL_W, 82,
                                             "Storage",
@@ -1250,7 +1305,9 @@ static void factory_ui_create(factory_demo_app_t *app)
     lv_label_set_long_mode(app->storage_status_label, LV_LABEL_LONG_DOT);
     lv_label_set_text(app->storage_status_label, "Not checked");
     lv_obj_set_pos(app->storage_status_label, 0, 34);
+#if CONFIG_APP_MUSIC_PLAYER_ENABLE
     factory_create_action_button(app->storage_card, 148, 22, 78, 34, "Music", on_music_player_button, app, COLOR_SKY);
+#endif
 
     lv_obj_t *button_led_card = factory_create_compact_card(scr, 24, UI_BOTTOM_ROW_Y, 486, UI_BOTTOM_ROW_H,
                                                             "Buttons / LED",
@@ -1269,6 +1326,7 @@ static void factory_ui_create(factory_demo_app_t *app)
     lv_label_set_long_mode(app->button_status_label, LV_LABEL_LONG_DOT);
     lv_obj_set_pos(app->button_status_label, 0, 60);
 
+#if CONFIG_APP_FACTORY_USB_HID_ENABLE
     app->usb_hid_card = factory_create_compact_card(scr, 526, UI_BOTTOM_ROW_Y, 250, UI_BOTTOM_ROW_H,
                                                     "USB HID",
                                                     COLOR_PANEL_USB);
@@ -1288,6 +1346,7 @@ static void factory_ui_create(factory_demo_app_t *app)
     lv_obj_set_style_text_color(app->usb_hid_input_label, COLOR_MUTED, 0);
     lv_label_set_long_mode(app->usb_hid_input_label, LV_LABEL_LONG_DOT);
     lv_obj_set_pos(app->usb_hid_input_label, 0, 52);
+#endif /* CONFIG_APP_FACTORY_USB_HID_ENABLE */
 
     lv_timer_create(factory_ui_refresh, UI_REFRESH_PERIOD_MS, app);
     factory_ui_refresh_now(app);
@@ -1332,13 +1391,19 @@ void app_main(void)
 
     ESP_LOGI(TAG, "Starting integrated factory demo");
 
+#if CONFIG_APP_FACTORY_USB_HID_ENABLE || CONFIG_APP_FACTORY_UVC_ENABLE
     /* USB Host + UVC 最先初始化：此刻内部 RAM 最充足，确保 usb_host_install()
      * 能成功 —— 它需要约 4KB 控制传输缓冲来读取 UVC 摄像头较大的配置描述符
      * (basic_uvc_stream 用 4096 可正常工作)。UVC 预览任务会等待 USB Host
      * 就绪后再安装 UVC 驱动。 */
+#if CONFIG_APP_FACTORY_USB_HID_ENABLE
     ESP_ERROR_CHECK(factory_usb_hid_init(&app.usb_hid));
+#endif
+#if CONFIG_APP_FACTORY_UVC_ENABLE
     ESP_ERROR_CHECK(factory_uvc_init(&app.uvc, NULL));
     ESP_ERROR_CHECK(factory_uvc_start(&app.uvc));
+#endif
+#endif /* USB_HID || UVC */
 
     bsp_display_config_t display_cfg = BSP_DISPLAY_DEFAULT_CONFIG();
     display_cfg.tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL;
@@ -1369,7 +1434,9 @@ void app_main(void)
 
     ESP_ERROR_CHECK(bsp_led_init());
     factory_register_buttons(&app);
+#if CONFIG_APP_FACTORY_AUDIO_ENABLE
     ESP_ERROR_CHECK(factory_audio_init(&app.audio));
+#endif
     ESP_ERROR_CHECK(factory_camera_set_display(&app.camera, app.disp));
     app.camera_canvas_buf = heap_caps_aligned_calloc(64, 1, camera_canvas_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     ESP_ERROR_CHECK(app.camera_canvas_buf ? ESP_OK : ESP_ERR_NO_MEM);
@@ -1380,6 +1447,7 @@ void app_main(void)
                                      LV_STRIDE_AUTO,
                                      app.camera_canvas_buf,
                                      camera_canvas_buf_size) == LV_RESULT_OK ? ESP_OK : ESP_FAIL);
+#if CONFIG_APP_FACTORY_UVC_ENABLE
     app.uvc_canvas_buf = heap_caps_aligned_calloc(64, 1, camera_canvas_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     ESP_ERROR_CHECK(app.uvc_canvas_buf ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(lv_draw_buf_init(&app.uvc_canvas_draw_buf,
@@ -1389,19 +1457,24 @@ void app_main(void)
                                      LV_STRIDE_AUTO,
                                      app.uvc_canvas_buf,
                                      camera_canvas_buf_size) == LV_RESULT_OK ? ESP_OK : ESP_FAIL);
+#endif /* CONFIG_APP_FACTORY_UVC_ENABLE */
     factory_app_set_led_status(&app, 0, 0, 0, "Off");
 
     if (bsp_display_lock(-1)) {
         factory_ui_create(&app);
+#if CONFIG_APP_FACTORY_NET_ENABLE
         ESP_ERROR_CHECK(factory_net_init(app.disp));
         factory_net_set_camera(&app.camera);
         factory_net_set_audio(&app.audio);
+#endif
         ESP_ERROR_CHECK(factory_camera_attach_canvas(&app.camera, app.camera_canvas, app.camera_canvas_buf,
                                                      UI_CAMERA_FRAME_WIDTH, UI_CAMERA_FRAME_HEIGHT,
                                                      app.camera_canvas_draw_buf.header.stride));
+#if CONFIG_APP_FACTORY_UVC_ENABLE
         ESP_ERROR_CHECK(factory_uvc_attach_canvas(&app.uvc, app.uvc_canvas, app.uvc_canvas_buf,
                                                   UI_CAMERA_FRAME_WIDTH, UI_CAMERA_FRAME_HEIGHT,
                                                   app.uvc_canvas_draw_buf.header.stride));
+#endif
         ui_init();
         /* Boot / reset screen: workout UI. */
         ui_workout_show_select();

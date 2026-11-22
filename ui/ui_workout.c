@@ -1087,11 +1087,8 @@ static void ui_timer_cb(lv_timer_t *timer)
         }
         ui_render_video_and_pose();
     } else {
-        /* 离开运动页（回选择页/结果页/工厂主屏）时恢复工厂预览。 */
-        if (s_preview_off != 0u) {
-            pose_source_set_preview(1u);
-            s_preview_off = 0u;
-        }
+        /* 选择页/结果页：工厂主屏不可达，其画布预览保持关闭（见 ui_workout_init），
+         * 不再恢复，避免 24fps 向无人显示的画布做逐像素转换并抢 LVGL 锁。 */
     }
     ui_log_refresh_stats(lv_tick_get());
 }
@@ -1270,6 +1267,13 @@ void ui_workout_init(void)
     s_timer = lv_timer_create(ui_timer_cb, period_ms, NULL);
 
     s_mock_running = 1u;
+    /* 开机默认停在「选择页」：推理任务只在训练开始后运行（ui_begin_training
+     * 解除暂停），避免选择页/结果页上 10fps 推理空转浪费 CPU 与 PSRAM 带宽。 */
+    s_paused = 1u;
+    /* 工厂主屏在健身形态下不可达：其画布预览渲染（24fps 逐像素转换 + 抢 LVGL 锁）
+     * 没有消费者，全程关闭。训练页视频由 ui_render_video_and_pose 自行渲染。 */
+    pose_source_set_preview(0u);
+    s_preview_off = 1u;
     (void)xTaskCreatePinnedToCore(ui_pose_source_task, "pose_src", APP_CFG_UI_MOCK_TASK_STACK,
                                   NULL, APP_CFG_UI_MOCK_TASK_PRIO, &s_mock_task, tskNO_AFFINITY);
     ESP_LOGI(TAG, "ui workout ready (timer %u ms @ %u fps, model_ready=%u paired_buf=%u queue=%u)",
@@ -1289,11 +1293,8 @@ void ui_workout_deinit(void)
         }
     }
     s_display_idx = UI_NO_FRAME_IDX;
-    /* 反初始化时务必恢复工厂主屏预览，否则回到主屏会看到静止画面。 */
-    if (s_preview_off != 0u) {
-        pose_source_set_preview(1u);
-        s_preview_off = 0u;
-    }
+    /* 工厂主屏预览在健身形态下无消费者，反初始化时同样保持关闭。 */
+    s_preview_off = 0u;
     s_draw_buf = NULL;
     s_draw_stride = 0u;
     s_video_map_ready = 0u;

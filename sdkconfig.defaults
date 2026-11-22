@@ -25,12 +25,14 @@ CONFIG_ESP_LVGL_ADAPTER_ENABLE_DECODER=y
 CONFIG_ESP_LVGL_ADAPTER_ENABLE_FPS_STATS=y
 CONFIG_ESP_LVGL_ADAPTER_LVGL_THREAD_STACK_IN_PSRAM=y
 # FreeType for rendering Chinese (CJK) song names from a TTF/OTF on the SD card.
+# 健身形态下音乐播放器不编译（CONFIG_APP_MUSIC_PLAYER_ENABLE=n），FreeType 无消费者，
+# 关闭以省 flash。恢复音乐播放器时把下面两项改回 y。
 # NOTE: LV_FREETYPE_USE_LVGL_PORT must stay OFF so FreeType opens the font via the
 # standard C file API (VFS path "/sdcard/..."). With LVGL port enabled it would use
 # lv_fs which requires a drive-letter prefix (e.g. "C:/") and fails on "/sdcard/...".
-CONFIG_ESP_LVGL_ADAPTER_ENABLE_FREETYPE=y
-CONFIG_LV_USE_FREETYPE=y
-CONFIG_LV_FREETYPE_CACHE_FT_GLYPH_CNT=256
+CONFIG_ESP_LVGL_ADAPTER_ENABLE_FREETYPE=n
+CONFIG_LV_USE_FREETYPE=n
+# CONFIG_LV_FREETYPE_CACHE_FT_GLYPH_CNT=256
 CONFIG_ESP_VIDEO_ENABLE_SPI_VIDEO_DEVICE=n
 CONFIG_ISP_PIPELINE_CONTROLLER_TASK_STACK_USE_PSRAM=y
 CONFIG_CAMERA_OV3660=y
@@ -69,7 +71,10 @@ CONFIG_COMPILER_DISABLE_DEFAULT_ERRORS=y
 
 # ---- 鏃犵嚎杩炴帴鍔熻兘娴嬭瘯 (factory_demo_net) ----
 # Wi-Fi 6 / BLE 5.4 / Zigbee / Thread 娴嬭瘯妯″潡闇€瑕?Wi-Fi 涓?BLE
-CONFIG_ESP_WIFI_ENABLED=y
+# 健身形态下无线连接测试屏不编译（CONFIG_APP_FACTORY_NET_ENABLE=n），
+# WiFi/BT 协议栈关闭以省 flash/静态 RAM。恢复测试屏时把下面两个开关改回 y
+# （其余 WiFi/BLE 细项保留在下方，重新使能后自动生效）。
+CONFIG_ESP_WIFI_ENABLED=n
 # 鍐呴儴 RAM (DRAM) 鏋佺揣寮? WiFi 闈欐€?esf 缂撳啿蹇呴』鏀惧唴閮?RAM, 鍘嬪埌鏈€灏?(宸ュ巶娴嬭瘯鍙渶鎵弿/杩炴帴)
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=2
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
@@ -82,7 +87,7 @@ CONFIG_ESP_WIFI_RX_BA_WIN=2
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 # BLE 5.4 娴嬭瘯浣跨敤 NimBLE 涓绘満
-CONFIG_BT_ENABLED=y
+CONFIG_BT_ENABLED=n
 CONFIG_BT_NIMBLE_ENABLED=y
 # NimBLE 鍐呭瓨灏介噺鏀惧湪 PSRAM锛岀紦瑙ｅ唴閮?RAM 鍘嬪姏
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y

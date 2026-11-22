@@ -7,16 +7,33 @@ file(GLOB WORKOUT_UI_SRCS
     "${WORKOUT_UI_DIR}/screens/ui_Screen_Workout_*.c"
 )
 
+# 工厂测试功能按 Kconfig 开关条件编译（见 Kconfig.projbuild）。
+# 默认全关：健身产品形态下这些模块没有消费者，剔除以省 flash/静态 RAM。
+# 恢复：menuconfig -> "Factory demo feature switches" 打开对应开关。
+set(FACTORY_OPTIONAL_SRCS "")
+if(CONFIG_APP_FACTORY_AUDIO_ENABLE)
+    list(APPEND FACTORY_OPTIONAL_SRCS "factory_demo_audio.c")
+endif()
+if(CONFIG_APP_FACTORY_UVC_ENABLE)
+    list(APPEND FACTORY_OPTIONAL_SRCS "factory_demo_uvc.c")
+endif()
+if(CONFIG_APP_FACTORY_USB_HID_ENABLE)
+    list(APPEND FACTORY_OPTIONAL_SRCS "factory_demo_usb_hid.c")
+endif()
+if(CONFIG_APP_FACTORY_NET_ENABLE)
+    list(APPEND FACTORY_OPTIONAL_SRCS "factory_demo_net.c")
+endif()
+if(CONFIG_APP_MUSIC_PLAYER_ENABLE)
+    list(APPEND FACTORY_OPTIONAL_SRCS "factory_music_player.c")
+endif()
+if(CONFIG_APP_ISP_DUMP_ENABLE)
+    list(APPEND FACTORY_OPTIONAL_SRCS "factory_demo_isp_dump.c")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
-        "factory_demo_audio.c"
         "factory_demo_camera.c"
-        "factory_demo_isp_dump.c"
-        "factory_demo_net.c"
-        "factory_music_player.c"
-        "factory_demo_usb_hid.c"
-        "factory_demo_uvc.c"
         "app_events.c"
         "mock_pose_source.c"
         "pose_features.c"
@@ -28,6 +45,7 @@ idf_component_register(
         "pose_eval.c"
         "pose_model.cpp"
         "device_usage.c"
+        ${FACTORY_OPTIONAL_SRCS}
         ${WORKOUT_UI_SRCS}
     INCLUDE_DIRS "."
         "${WORKOUT_UI_DIR}"
