@@ -30,6 +30,8 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "driver/ppa.h"
+#include "esp_cache.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "bsp/button.h"
@@ -58,27 +60,39 @@ static uint8_t s_height_user_set;
 static uint8_t s_scale_warn_logged;
 static uint8_t s_source_logged;
 
-/* 视频与骨架的配对双缓冲：生产者从其中一个取帧并在同一块内存上推理，
- * 投递 EVT_FRAME_READY 时把索引放进 value；UI 直接显示同一帧并叠加该帧
- * 的原始关键点。这样画面和骨架严格同帧，不会因推理耗时而错位。 */
+/* 视频帧三缓冲 + 采集/推理/渲染三方解耦：
+ *   - 采集任务（15 fps）只写 s_grab_idx 指向的槽，写完后发布 s_display_idx；
+ *   - 渲染（LVGL 定时器，15 fps）只读 s_display_idx 指向的槽；
+ *   - 推理任务先 memcpy 一份到 s_infer_buf，再跑 ~235 ms 的前向。
+ * 三方读写的槽互不重叠（或读私有副本），因此画面不再被推理节奏拖住，也无需加锁。 */
 #define UI_NO_FRAME_IDX             (0xFFu)
-static uint8_t *s_pose_frames[2];
-static uint8_t  s_pose_toggle;              /* 生产者本轮写入的索引 */
-static volatile uint8_t  s_display_idx;     /* UI 当前显示的索引 */
-static volatile uint16_t s_frame_w[2];
-static volatile uint16_t s_frame_h[2];
+#define UI_FRAME_SLOTS              (3u)
+static uint8_t *s_pose_frames[UI_FRAME_SLOTS];
+static volatile uint8_t  s_display_idx;     /* 最新完成、供渲染/推理读取的槽 */
+static volatile uint8_t  s_grab_idx;        /* 采集任务正在写入的槽 */
+static volatile uint16_t s_frame_w[UI_FRAME_SLOTS];
+static volatile uint16_t s_frame_h[UI_FRAME_SLOTS];
+static uint8_t *s_infer_buf;                /* 推理私有帧副本（与采集/渲染隔离） */
+
+/* 训练页视频缩放：优先 PPA SRM（240x240 -> 450x450），失败自动回退软件逐像素。 */
+static ppa_client_handle_t s_ppa_srm;
+static uint8_t  s_ppa_state;                /* 0=未尝试 1=可用 2=不可用(已回退) */
+static uint32_t s_video_ppa_cnt;            /* 诊断：PPA 路径命中帧数 */
+static uint32_t s_video_sw_cnt;             /* 诊断：软件回退帧数 */
 
 static pose_frame_t s_last_frame;
 static uint8_t s_has_frame;
 static uint8_t s_video_logged;
-static uint32_t s_video_frame_count;
-/* 画布内容签名：帧索引 + 帧计数 + 骨架有无。三者都没变时画布内容必然不变，
- * 跳过整幅 450x450 软件 blit + 骨架绘制 + invalidate（推理只有 ~1-10fps，
- * 而本定时器 15fps，原来每 tick 都重复渲染同一帧，纯耗 CPU 与 PSRAM 带宽）。 */
+static volatile uint32_t s_video_frame_count;  /* 采集成功帧数（单调递增，渲染签名用） */
+/* 画布内容签名：帧计数 + 骨架更新序号 + 骨架有无。三者都没变时画布内容必然不变，
+ * 跳过整幅 450x450 blit + 骨架绘制 + invalidate。
+ * 注意：早期版本用「缓冲索引」当判据，而索引与帧计数是在两个不同 tick 更新的，
+ * 导致同一帧被重绘两次 —— 现在只用计数/序号，一次变化只渲染一次。 */
 static uint8_t s_render_sig_valid;
-static uint8_t s_render_sig_idx;
 static uint32_t s_render_sig_count;
+static uint32_t s_render_sig_pose_seq;
 static uint8_t s_render_sig_has_frame;
+static volatile uint32_t s_pose_seq;        /* 每收到一帧新骨架 +1（生产者写、UI 读） */
 static int16_t s_map_x[APP_CFG_UI_CANVAS_W_PX];
 static int16_t s_map_y[APP_CFG_UI_CANVAS_H_PX];
 static int32_t s_view_x0, s_view_y0, s_view_w, s_view_h;
@@ -108,6 +122,7 @@ static ui_state_t s_state;
 static ui_workout_result_t s_result;
 static lv_timer_t *s_timer;
 static TaskHandle_t s_mock_task;
+static TaskHandle_t s_grab_task;
 static volatile uint8_t s_mock_running;
 static volatile uint8_t s_paused;
 static volatile uint8_t s_on_running_page;
@@ -128,6 +143,12 @@ static int32_t  s_mode = WORKOUT_SQUAT;
  * 同时统计视频取帧成功/失败与骨架事件数，实机一眼定位链路断点。 */
 static uint32_t s_canvas_redraws;
 static uint32_t s_label_updates;
+/* 状态栏 fps = 采集任务每秒成功取到的**新帧数**（原来是画布重绘次数，偏高）。
+ * s_render_win / s_log_prev_frames 只用于串口日志窗口诊断。 */
+static volatile uint32_t s_disp_fps;
+static uint32_t s_prev_frame_count;
+static uint32_t s_render_win;
+static uint32_t s_log_prev_frames;
 static uint32_t s_last_log_tick;
 static uint32_t s_last_status_tick;   /* 状态栏 1 s 刷新节拍，与串口日志解耦 */
 static uint32_t s_video_ok;
@@ -419,6 +440,103 @@ static void ui_canvas_clear(void)
     }
 }
 
+/* PPA SRM 硬件缩放：把源帧 (sw x sh) 等比放大到画布有效区 (s_view_w x s_view_h)。
+ * 只在「画布无行内 padding 且不需要上下翻转」时可用；任何失败都置 s_ppa_state=2
+ * 并回退到上面的软件逐像素路径，保证功能不退化。 */
+static bool ui_video_blit_ppa(const uint8_t *frame, int32_t sw, int32_t sh)
+{
+#if APP_CFG_UI_VIDEO_PPA_SCALE
+    if (frame == NULL || s_draw_buf == NULL || sw <= 0 || sh <= 0) {
+        return false;
+    }
+    /* PPA 的 out.pic_w 就是图宽，所以画布 stride 必须等于 w*2（无行内 padding）。 */
+    if (s_draw_stride != (uint32_t)APP_CFG_UI_CANVAS_W_PX * 2u) {
+        return false;
+    }
+    /* 上下翻转只在软件路径实现（PPA 镜像轴与画布坐标不一致，避免两套翻转逻辑）。 */
+    if (APP_CFG_UI_VIDEO_FLIP_V != 0u) {
+        return false;
+    }
+    if (s_video_map_ready == 0u || s_view_w <= 0 || s_view_h <= 0) {
+        return false;
+    }
+
+    if (s_ppa_state == 0u) {
+        const ppa_client_config_t client_cfg = {
+            .oper_type = PPA_OPERATION_SRM,
+            .max_pending_trans_num = 1,
+        };
+        if (ppa_register_client(&client_cfg, &s_ppa_srm) != ESP_OK) {
+            s_ppa_state = 2u;
+            ESP_LOGW(TAG, "PPA SRM client register failed, video scaling falls back to software");
+            return false;
+        }
+        s_ppa_state = 1u;
+        ESP_LOGI(TAG, "video scaling uses PPA SRM (%ldx%ld -> %ldx%ld @%ld,%ld)",
+                 (long)sw, (long)sh, (long)s_view_w, (long)s_view_h,
+                 (long)s_view_x0, (long)s_view_y0);
+    }
+    if (s_ppa_state != 1u) {
+        return false;
+    }
+
+    /* 源不是正方形时 PPA 只缩放有效区，letterbox 留边先铺底色（240x240 源不触发）。 */
+    if (s_view_w != (int32_t)APP_CFG_UI_CANVAS_W_PX ||
+        s_view_h != (int32_t)APP_CFG_UI_CANVAS_H_PX) {
+        ui_canvas_clear();
+    }
+
+    ppa_srm_oper_config_t srm = {
+        .in = {
+            .buffer = (void *)frame,
+            .pic_w = (uint32_t)sw,
+            .pic_h = (uint32_t)sh,
+            .block_w = (uint32_t)sw,
+            .block_h = (uint32_t)sh,
+            .block_offset_x = 0,
+            .block_offset_y = 0,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .out = {
+            .buffer = s_draw_buf,
+            .buffer_size = (size_t)s_draw_stride * (size_t)APP_CFG_UI_CANVAS_H_PX,
+            .pic_w = (uint32_t)APP_CFG_UI_CANVAS_W_PX,
+            .pic_h = (uint32_t)APP_CFG_UI_CANVAS_H_PX,
+            .block_offset_x = (uint32_t)s_view_x0,
+            .block_offset_y = (uint32_t)s_view_y0,
+            .srm_cm = PPA_SRM_COLOR_MODE_RGB565,
+        },
+        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+        .scale_x = (float)s_view_w / (float)sw,
+        .scale_y = (float)s_view_h / (float)sh,
+        .byte_swap = false,
+        .mode = PPA_TRANS_MODE_BLOCKING,
+    };
+    /* PSRAM 与 PPA 之间的 cache 一致性：源缓冲要先写回（C2M）供设备读，
+     * 目标缓冲写完要失效（M2C）供 CPU/LVGL 读。两端都按 64B 对齐分配，
+     * 这里再用 UNALIGNED 标志兜底，多花几微秒换正确性。 */
+    const size_t src_bytes = (size_t)sw * (size_t)sh * 2u;
+    (void)esp_cache_msync((void *)frame, src_bytes,
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+
+    esp_err_t ret = ppa_do_scale_rotate_mirror(s_ppa_srm, &srm);
+    if (ret != ESP_OK) {
+        s_ppa_state = 2u;
+        ESP_LOGW(TAG, "PPA SRM video scale failed (%s), falling back to software",
+                 esp_err_to_name(ret));
+        return false;
+    }
+    (void)esp_cache_msync(s_draw_buf, (size_t)s_draw_stride * (size_t)APP_CFG_UI_CANVAS_H_PX,
+                          ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    return true;
+#else
+    (void)frame;
+    (void)sw;
+    (void)sh;
+    return false;
+#endif
+}
+
 /* 在视频背景上叠加骨架：全部直写缓冲，最后只 invalidate 一次。 */
 static void ui_workout_draw_pose(const pose_frame_t *frame)
 {
@@ -464,6 +582,7 @@ void ui_workout_render_frame(const pose_frame_t *frame)
     }
     s_last_frame = *frame;
     s_has_frame = 1u;
+    s_pose_seq++;   /* 骨架更新序号：渲染侧据此判断「画面内容是否变化」 */
 }
 
 /* 每帧合成：用事件带来的配对帧（与骨架严格同一帧）-> 单遍写画布 ->
@@ -480,24 +599,32 @@ static void ui_render_video_and_pose(void)
     s_draw_stride = stride;
 
     const uint8_t idx = s_display_idx;
-    if (s_render_sig_valid != 0u && idx == s_render_sig_idx &&
-        s_video_frame_count == s_render_sig_count && s_has_frame == s_render_sig_has_frame) {
+    if (s_render_sig_valid != 0u &&
+        s_video_frame_count == s_render_sig_count &&
+        s_pose_seq == s_render_sig_pose_seq &&
+        s_has_frame == s_render_sig_has_frame) {
         return; /* 内容未变化：画布保持上一帧，无需重绘 */
     }
     s_render_sig_valid = 1u;
-    s_render_sig_idx = idx;
     s_render_sig_count = s_video_frame_count;
+    s_render_sig_pose_seq = s_pose_seq;
     s_render_sig_has_frame = s_has_frame;
 
     uint8_t have_video = 0u;
-    if (idx < 2u && s_pose_frames[idx] != NULL &&
+    if (idx < UI_FRAME_SLOTS && s_pose_frames[idx] != NULL &&
         s_frame_w[idx] > 0u && s_frame_h[idx] > 0u) {
         const int32_t sw = (int32_t)s_frame_w[idx];
         const int32_t sh = (int32_t)s_frame_h[idx];
         if (s_video_map_ready == 0u || sw != s_src_w || sh != s_src_h) {
             ui_video_update_map(sw, sh);
         }
-        ui_video_blit(s_pose_frames[idx], sw);
+        /* 优先进 PPA SRM 硬件等比缩放；不可用或失败时回退软件逐像素（202500 px/帧）。 */
+        if (ui_video_blit_ppa(s_pose_frames[idx], sw, sh)) {
+            s_video_ppa_cnt++;
+        } else {
+            ui_video_blit(s_pose_frames[idx], sw);
+            s_video_sw_cnt++;
+        }
         have_video = 1u;
     } else {
         ui_canvas_clear();
@@ -510,6 +637,7 @@ static void ui_render_video_and_pose(void)
     /* 只让画布区域失效，绝不整屏 invalidate。 */
     lv_obj_invalidate(canvas);
     s_canvas_redraws++;
+    s_render_win++;
 
     /* 只在「有帧 / 无帧」状态切换时打一条，绝不刷屏。 */
     const uint8_t state = (have_video != 0u) ? 1u : 2u;
@@ -965,9 +1093,9 @@ static uint32_t s_prev_person_q;   /* person 分数放大 100 存整数，含两
 
 static void ui_refresh_status_bar(void)
 {
-    if (ui_Running_Fps_Value != NULL && s_canvas_redraws != s_prev_fps) {
-        s_prev_fps = s_canvas_redraws;
-        ui_update_label_if_changed(ui_Running_Fps_Value, UI_STR_FMT_INT, s_canvas_redraws);
+    if (ui_Running_Fps_Value != NULL && s_disp_fps != s_prev_fps) {
+        s_prev_fps = s_disp_fps;
+        ui_update_label_if_changed(ui_Running_Fps_Value, UI_STR_FMT_INT, s_disp_fps);
     }
     /* person 分数用 %u.%02u 拼成一个整数缓存，避免浮点比较。 */
     const uint32_t person_q = (uint32_t)(s_last_box_score * 100.0f + 0.5f);
@@ -985,6 +1113,10 @@ static void ui_log_refresh_stats(uint32_t now_ms)
      * fps 计数每秒清零，保证显示的是真实的每秒帧数。 */
     if (now_ms - s_last_status_tick >= 1000u) {
         s_last_status_tick = now_ms;
+        /* 每秒统计真实新帧数（采集任务成功取帧的增量）作为状态栏 fps。 */
+        const uint32_t frames = s_video_frame_count - s_prev_frame_count;
+        s_prev_frame_count = s_video_frame_count;
+        s_disp_fps = frames;
         ui_refresh_status_bar();
         s_canvas_redraws = 0u;
         s_label_updates = 0u;
@@ -1000,12 +1132,21 @@ static void ui_log_refresh_stats(uint32_t now_ms)
     const float score = s_last_box_score;
     const uint32_t score_i = (uint32_t)score;
     const uint32_t score_f = ((uint32_t)(score * 100.0f + 0.5f)) % 100u;
-    ESP_LOGI(TAG, "[pose] model=%u hit=%u miss=%u box=%u.%02u kp=%u infer=%ums(pre=%u net=%u post=%u) video=%u/%u evt=%u",
+    /* 真实帧率 = 日志窗口内采集成功的新帧数 / 窗口秒数（与状态栏的 1 s 口径独立）。 */
+    const uint32_t win_s = (APP_CFG_UI_REFRESH_LOG_MS >= 1000u)
+                               ? (APP_CFG_UI_REFRESH_LOG_MS / 1000u) : 1u;
+    const uint32_t frames_win = s_video_frame_count - s_log_prev_frames;
+    s_log_prev_frames = s_video_frame_count;
+    const uint32_t fps_x10 = (frames_win * 10u) / win_s;
+    ESP_LOGI(TAG, "[pose] model=%u hit=%u miss=%u box=%u.%02u kp=%u infer=%ums(pre=%u net=%u post=%u) "
+                  "fps=%u.%u draw=%u ppa=%u sw=%u video=%u/%u evt=%u",
              (unsigned)s_model_ready,
              (unsigned)s_model_ok_cnt, (unsigned)s_model_none_cnt,
              (unsigned)score_i, (unsigned)score_f,
              (unsigned)s_last_valid_kp, (unsigned)s_last_infer_ms,
              (unsigned)s_last_pre_ms, (unsigned)s_last_net_ms, (unsigned)s_last_post_ms,
+             (unsigned)(fps_x10 / 10u), (unsigned)(fps_x10 % 10u),
+             (unsigned)s_render_win, (unsigned)s_video_ppa_cnt, (unsigned)s_video_sw_cnt,
              (unsigned)s_video_ok, (unsigned)s_video_fail,
              (unsigned)s_frame_events);
     s_video_ok = 0u;
@@ -1013,6 +1154,9 @@ static void ui_log_refresh_stats(uint32_t now_ms)
     s_frame_events = 0u;
     s_model_ok_cnt = 0u;
     s_model_none_cnt = 0u;
+    s_render_win = 0u;
+    s_video_ppa_cnt = 0u;
+    s_video_sw_cnt = 0u;
 }
 
 /* ------------------------------------------------------------ 事件泵（ui_task） */
@@ -1036,8 +1180,8 @@ static void ui_timer_cb(lv_timer_t *timer)
         case EVT_FRAME_READY:
             if (evt.frame != NULL) {
                 latest_frame = (const pose_frame_t *)evt.frame;
-                /* value 携带该骨架对应的摄像头帧缓冲索引，保证画面与骨架同帧。 */
-                s_display_idx = (uint8_t)evt.value;
+                /* 帧槽由采集任务发布（s_display_idx），这里不再用推理任务里的旧索引
+                 * 回写，否则画面会被拉回上一帧、与采集侧抢同一个槽。 */
             }
             break;
         case EVT_REP_COUNTED:
@@ -1128,31 +1272,67 @@ static void ui_timer_cb(lv_timer_t *timer)
  * 携带 eval_result_t*。每帧发一条 EVT_POSTURE_WARN 作为结果刷新载体，
  * 新错误与完成计数再额外发对应事件。
  */
+/* 采集任务：只做「取最新帧 -> 发布帧槽」，固定 15 fps 节拍。
+ * 与推理任务解耦后，画面帧率不再被单帧 235 ms 的模型前向拖住。 */
+static void ui_video_grab_task(void *arg)
+{
+    (void)arg;
+    TickType_t next = xTaskGetTickCount();
+    const TickType_t period = pdMS_TO_TICKS(1000u / APP_CFG_UI_VIDEO_FPS);
+    while (s_mock_running != 0u) {
+        if (s_on_running_page == 0u) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            next = xTaskGetTickCount();   /* 离开训练页后重置节拍，避免补帧突刺 */
+            continue;
+        }
+        const uint8_t g = s_grab_idx;
+        uint16_t w = 0u, h = 0u;
+        if (g < UI_FRAME_SLOTS && s_pose_frames[g] != NULL &&
+            pose_source_copy_frame(s_pose_frames[g], APP_CFG_CAMERA_SNAPSHOT_BYTES, &w, &h) != 0u &&
+            w > 0u && h > 0u) {
+            s_frame_w[g] = w;
+            s_frame_h[g] = h;
+            __sync_synchronize();            /* 缓冲内容与尺寸先落地，再发布槽号 */
+            s_display_idx = g;
+            s_video_frame_count++;
+            s_grab_idx = (uint8_t)((g + 1u) % UI_FRAME_SLOTS);
+        }
+        vTaskDelayUntil(&next, period);
+    }
+    s_grab_task = NULL;
+    vTaskDelete(NULL);
+}
+
 static void ui_pose_source_task(void *arg)
 {
     (void)arg;
+    TickType_t next = xTaskGetTickCount();
+    /* 节拍按「15 fps 上限」= 66 ms 调度：单帧前向 235 ms 时不额外等待，
+     * 帧率由推理耗时决定，而不是原来的「耗时 + 固定 100 ms 延时」。 */
+    const TickType_t period = pdMS_TO_TICKS(1000u / APP_CFG_UI_VIDEO_FPS);
     while (s_mock_running != 0u) {
         if (s_paused != 0u || s_bus == NULL) {
             vTaskDelay(pdMS_TO_TICKS(APP_CFG_MOCK_FRAME_INTERVAL_MS));
+            next = xTaskGetTickCount();
             continue;
         }
         const uint8_t idx = s_packet_toggle;
         s_packet_toggle = (uint8_t)(s_packet_toggle ^ 1u);
         ui_workout_packet_t *pkt = &s_packets[idx];
 
-        /* 取一帧到配对缓冲：这块内存既用于推理，也由 UI 显示，
-         * 所以视频画面与骨架严格来自同一帧，不会因推理耗时而错位。 */
+        /* 把采集任务最新发布的那一帧拷进推理私有缓冲：前向要跑 ~235 ms，
+         * 期间采集任务还会继续覆盖其它槽，拷贝后两边彻底隔离。 */
         uint16_t frame_w = 0u, frame_h = 0u;
-        uint8_t *frame_buf = (idx < 2u) ? s_pose_frames[idx] : NULL;
         uint8_t have_frame = 0u;
-        if (frame_buf != NULL &&
-            pose_source_copy_frame(frame_buf, APP_CFG_CAMERA_SNAPSHOT_BYTES,
-                                   &frame_w, &frame_h) != 0u &&
-            frame_w > 0u && frame_h > 0u) {
-            have_frame = 1u;
-            s_frame_w[idx] = frame_w;
-            s_frame_h[idx] = frame_h;
-            s_video_frame_count++;
+        const uint8_t src_idx = s_display_idx;
+        if (src_idx < UI_FRAME_SLOTS && s_pose_frames[src_idx] != NULL && s_infer_buf != NULL) {
+            frame_w = s_frame_w[src_idx];
+            frame_h = s_frame_h[src_idx];
+            const size_t frame_bytes = (size_t)frame_w * (size_t)frame_h * 2u;
+            if (frame_w > 0u && frame_h > 0u && frame_bytes <= APP_CFG_CAMERA_SNAPSHOT_BYTES) {
+                memcpy(s_infer_buf, s_pose_frames[src_idx], frame_bytes);
+                have_frame = 1u;
+            }
         }
 
         /* 数据源优先级：ESP-DL 真实推理 > mock 合成帧。 */
@@ -1160,7 +1340,7 @@ static void ui_pose_source_task(void *arg)
         uint8_t use_model = 0u;
         if (have_frame != 0u && s_model_ready != 0u) {
             pose_model_stats_t model_stats;
-            if (pose_model_run(frame_buf, frame_w, frame_h, &pkt->frame, &model_stats) != 0u) {
+            if (pose_model_run(s_infer_buf, frame_w, frame_h, &pkt->frame, &model_stats) != 0u) {
                 use_model = 1u;
                 s_model_ok_cnt++;
                 s_last_box_score = pkt->frame.box_score;
@@ -1190,12 +1370,12 @@ static void ui_pose_source_task(void *arg)
 
         if (use_model == 0u) {
             if (mock_pose_source_next(&s_mock, &pkt->frame) == 0u) {
-                vTaskDelay(pdMS_TO_TICKS(APP_CFG_MOCK_FRAME_INTERVAL_MS));
+                vTaskDelayUntil(&next, period);
                 continue;
             }
         }
         if (pose_eval_process(&s_eval, &pkt->frame, &pkt->filtered, &pkt->eval) == 0u) {
-            vTaskDelay(pdMS_TO_TICKS(APP_CFG_MOCK_FRAME_INTERVAL_MS));
+            vTaskDelayUntil(&next, period);
             continue;
         }
 
@@ -1206,9 +1386,9 @@ static void ui_pose_source_task(void *arg)
         }
 
         /* 关键两点：投**原始帧**（不经过 5 帧滑动平均，避免骨架滞后半秒），
-         * value 携带配对帧索引（无真实帧时用 UI_NO_FRAME_IDX）。 */
+         * value 只作诊断（渲染用采集任务发布的帧槽）。 */
         app_event_t frame_evt = { .type = EVT_FRAME_READY,
-                                  .value = (have_frame != 0u) ? (int32_t)idx : (int32_t)UI_NO_FRAME_IDX,
+                                  .value = (have_frame != 0u) ? (int32_t)src_idx : (int32_t)UI_NO_FRAME_IDX,
                                   .frame = &pkt->frame };
         app_event_t eval_evt  = { .type = EVT_POSTURE_WARN, .value = (int32_t)pkt->eval.phase,
                                   .frame = &pkt->eval };
@@ -1228,7 +1408,7 @@ static void ui_pose_source_task(void *arg)
             (void)app_events_send(s_bus, &rep_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
             (void)app_events_send(s_bus, &set_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
         }
-        vTaskDelay(pdMS_TO_TICKS(APP_CFG_MOCK_FRAME_INTERVAL_MS));
+        vTaskDelayUntil(&next, period);
     }
     vTaskDelete(NULL);
 }
@@ -1261,19 +1441,32 @@ void ui_workout_init(void)
 
     mock_pose_source_init(&s_mock, s_mode);
     ui_reset_eval();
-    /* 两块配对缓冲：生产者写一块、UI 读另一块。总量与原来的
-     * 「推理快照 + 预览缓冲」相同，没有额外内存开销。 */
-    for (uint32_t i = 0u; i < 2u; ++i) {
-        s_pose_frames[i] = (uint8_t *)heap_caps_malloc(APP_CFG_CAMERA_SNAPSHOT_BYTES,
-                                                       MALLOC_CAP_SPIRAM);
+    /* 三块帧槽 + 一块推理私有副本：采集任务只写 grab 槽、渲染只读 disp 槽、
+     * 推理拷到 s_infer_buf。64 字节对齐是 PPA SRM 直接读源帧的硬性要求。 */
+    for (uint32_t i = 0u; i < UI_FRAME_SLOTS; ++i) {
+        s_pose_frames[i] = (uint8_t *)heap_caps_aligned_calloc(64, 1, APP_CFG_CAMERA_SNAPSHOT_BYTES,
+                                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (s_pose_frames[i] == NULL) {
-            ESP_LOGW(TAG, "paired frame buffer %u unavailable", (unsigned)i);
+            ESP_LOGW(TAG, "frame slot %u unavailable", (unsigned)i);
         }
         s_frame_w[i] = 0u;
         s_frame_h[i] = 0u;
     }
-    s_pose_toggle = 0u;
+    s_infer_buf = (uint8_t *)heap_caps_aligned_calloc(64, 1, APP_CFG_CAMERA_SNAPSHOT_BYTES,
+                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_infer_buf == NULL) {
+        ESP_LOGW(TAG, "infer frame buffer unavailable");
+    }
+    s_grab_idx = 0u;
     s_display_idx = UI_NO_FRAME_IDX;
+    s_pose_seq = 0u;
+    s_render_sig_valid = 0u;
+    s_prev_frame_count = s_video_frame_count;
+    s_log_prev_frames = s_video_frame_count;
+    s_disp_fps = 0u;
+    s_render_win = 0u;
+    s_video_ppa_cnt = 0u;
+    s_video_sw_cnt = 0u;
     s_video_map_ready = 0u;
     s_video_logged = 0u;
     s_has_frame = 0u;
@@ -1302,24 +1495,38 @@ void ui_workout_init(void)
      * 没有消费者，全程关闭。训练页视频由 ui_render_video_and_pose 自行渲染。 */
     pose_source_set_preview(0u);
     s_preview_off = 1u;
+    /* 采集任务绑 core0（与 LVGL 同核，仅占 2 ms/66 ms）；推理任务绑 core1，
+     * 独占一核跑 ~235 ms 前向，不再阻塞采集与渲染。 */
+    (void)xTaskCreatePinnedToCore(ui_video_grab_task, "video_grab", APP_CFG_UI_MOCK_TASK_STACK,
+                                  NULL, APP_CFG_UI_VIDEO_GRAB_PRIO, &s_grab_task,
+                                  APP_CFG_UI_VIDEO_GRAB_CORE);
     (void)xTaskCreatePinnedToCore(ui_pose_source_task, "pose_src", APP_CFG_UI_MOCK_TASK_STACK,
-                                  NULL, APP_CFG_UI_MOCK_TASK_PRIO, &s_mock_task, tskNO_AFFINITY);
-    ESP_LOGI(TAG, "ui workout ready (timer %u ms @ %u fps, model_ready=%u paired_buf=%u queue=%u)",
+                                  NULL, APP_CFG_UI_MOCK_TASK_PRIO, &s_mock_task,
+                                  APP_CFG_INFER_TASK_CORE);
+    ESP_LOGI(TAG, "ui workout ready (timer %u ms @ %u fps, model_ready=%u slots=%u queue=%u)",
              (unsigned)period_ms, (unsigned)APP_CFG_UI_VIDEO_FPS,
-             (unsigned)s_model_ready,
-             (unsigned)(s_pose_frames[0] != NULL && s_pose_frames[1] != NULL),
+             (unsigned)s_model_ready, (unsigned)UI_FRAME_SLOTS,
              (unsigned)APP_CFG_UI_WORKOUT_QUEUE_LEN);
 }
 
 void ui_workout_deinit(void)
 {
     s_mock_running = 0u;
-    for (uint32_t i = 0u; i < 2u; ++i) {
+    for (uint32_t i = 0u; i < UI_FRAME_SLOTS; ++i) {
         if (s_pose_frames[i] != NULL) {
             heap_caps_free(s_pose_frames[i]);
             s_pose_frames[i] = NULL;
         }
     }
+    if (s_infer_buf != NULL) {
+        heap_caps_free(s_infer_buf);
+        s_infer_buf = NULL;
+    }
+    if (s_ppa_srm != NULL) {
+        (void)ppa_unregister_client(s_ppa_srm);
+        s_ppa_srm = NULL;
+    }
+    s_ppa_state = 0u;
     s_display_idx = UI_NO_FRAME_IDX;
     /* 工厂主屏预览在健身形态下无消费者，反初始化时同样保持关闭。 */
     s_preview_off = 0u;
@@ -1337,4 +1544,5 @@ void ui_workout_deinit(void)
         s_bus = NULL;
     }
     s_mock_task = NULL;
+    s_grab_task = NULL;
 }

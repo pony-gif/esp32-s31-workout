@@ -164,7 +164,10 @@ void ui_Screen_Workout_Running_screen_init(void)
     lv_obj_set_style_radius(ui_Running_Canvas, APP_CFG_UI_SKIN_RADIUS, 0);
     s_canvas_stride = lv_draw_buf_width_to_stride(canvas_w, LV_COLOR_FORMAT_RGB565);
     const size_t buf_bytes = (size_t)s_canvas_stride * (size_t)canvas_h;
-    s_canvas_buf = (uint8_t *)heap_caps_malloc(buf_bytes, MALLOC_CAP_SPIRAM);
+    /* 64 字节对齐：训练页视频缩放走 PPA SRM 时直接写这块画布缓冲，
+     * PPA 对源/目标缓冲都有对齐要求（见 APP_CFG_UI_VIDEO_PPA_SCALE）。 */
+    s_canvas_buf = (uint8_t *)heap_caps_aligned_calloc(64, 1, buf_bytes,
+                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_canvas_buf != NULL) {
         lv_canvas_set_buffer(ui_Running_Canvas, s_canvas_buf,
                              canvas_w, canvas_h, LV_COLOR_FORMAT_RGB565);

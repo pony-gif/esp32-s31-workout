@@ -161,6 +161,16 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * 水平镜像），模型识别的就是它；因此这里必须为 0，不再做显示层翻转，
  * 否则画面会被翻成倒立且与模型输入不一致。若改回旧的 180° 快照才需要设 1。 */
 #define APP_CFG_UI_VIDEO_FLIP_V         (0u)
+/* 训练页视频缩放是否优先走 PPA SRM 硬件：240x240 -> 450x450 等比放大交给 PPA，
+ * 省掉 202500 像素/帧的 CPU 逐像素查表。以下情况自动回退软件路径：
+ * 画布有行内 padding、需要上下翻转、PPA 客户端注册失败或传输返回错误。 */
+#define APP_CFG_UI_VIDEO_PPA_SCALE      (1u)
+/* 训练页视频采集任务：只做「取帧 -> 发布」，与推理任务彻底解耦，
+ * 使画面帧率不再被单帧 ~235 ms 的模型前向拖住。 */
+#define APP_CFG_UI_VIDEO_GRAB_PRIO      (5u)     /* 单位: 级；采集任务优先级（高于推理 4） */
+#define APP_CFG_UI_VIDEO_GRAB_CORE      (0)      /* 采集任务绑核 0，与 LVGL 渲染同核 */
+/* 推理任务绑核：235 ms 的前向独占一个核，避免拖慢采集/渲染。 */
+#define APP_CFG_INFER_TASK_CORE         (1)
 #define APP_CFG_UI_INFO_X_PX            (480)    /* 单位: px；右侧参数区起点 x(=视频框右边界) */
 #define APP_CFG_UI_INFO_W_PX            (320)    /* 单位: px；右侧参数区宽度(800-480) */
 #define APP_CFG_UI_DOT_RADIUS_PX        (3u)     /* 单位: px；[初值待标定] 关键点圆点半径 */
