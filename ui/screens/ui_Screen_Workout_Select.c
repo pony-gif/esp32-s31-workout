@@ -119,9 +119,10 @@ void ui_Screen_Workout_Select_screen_init(void)
                                                       60, 290, 60, 46, on_height_dec);
     ui_Select_Height_Value = ui_workout_make_label(ui_Screen_Workout_Select, UI_STR_FMT_CM,
                                                    130, 290, 150, 46);
-    /* 数值用 Montserrat 24px（CJK 字体固定 16px，数字会偏小）。 */
+    /* 数值用 Montserrat 24px（CJK 字体固定 20px，数字会偏小），在 46px 高的行里垂直居中（y 300）。 */
     if (ui_Select_Height_Value != NULL) {
         lv_obj_set_style_text_font(ui_Select_Height_Value, &lv_font_montserrat_24, 0);
+        lv_obj_set_y(ui_Select_Height_Value, 300);
     }
     ui_Select_Btn_Height_Inc = ui_workout_make_button(ui_Screen_Workout_Select, UI_STR_HEIGHT_INC,
                                                       290, 290, 60, 46, on_height_inc);

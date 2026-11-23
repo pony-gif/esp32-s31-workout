@@ -207,29 +207,27 @@ void ui_Screen_Workout_Running_screen_init(void)
                                 APP_CFG_UI_INFO_X_PX + 4, 8,
                                 APP_CFG_UI_INFO_W_PX - 8, 30);
     {
-        /* 三组横向排布（每字 20px，两字标签 40px）：帧率 490 / 骨架 578 / 置信 662 */
+        /* 三组「标签 + 数值」**统一用中文字库 20px**（同字体同基线，绝对对齐），
+         * 组间距 88px：帧率 490 / 骨架 578 / 置信 666，右边界落在 566 / 654 / 788。 */
         lv_obj_t *k = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SYS_FPS,
                                             UI_INFO_KEY_X, 11, 40, 26);
         lv_obj_set_style_text_color(k, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
         ui_Running_Fps_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0",
-                                                     UI_INFO_KEY_X + 42, 11, 38, 26);
-        lv_obj_set_style_text_font(ui_Running_Fps_Value, &lv_font_montserrat_18, 0);
+                                                     UI_INFO_KEY_X + 40, 11, 36, 26);
         lv_obj_set_style_text_color(ui_Running_Fps_Value, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
 
         lv_obj_t *pk = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SYS_POSE,
                                              UI_INFO_KEY_X + 88, 11, 40, 26);
         lv_obj_set_style_text_color(pk, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
         ui_Running_PoseFps_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0",
-                                                         UI_INFO_KEY_X + 130, 11, 34, 26);
-        lv_obj_set_style_text_font(ui_Running_PoseFps_Value, &lv_font_montserrat_18, 0);
+                                                         UI_INFO_KEY_X + 128, 11, 26, 26);
         lv_obj_set_style_text_color(ui_Running_PoseFps_Value, lv_color_hex(APP_CFG_UI_SKIN_OK), 0);
 
         lv_obj_t *p = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SYS_PERSON,
-                                            UI_INFO_KEY_X + 172, 11, 40, 26);
+                                            UI_INFO_KEY_X + 176, 11, 40, 26);
         lv_obj_set_style_text_color(p, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
         ui_Running_Person_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0.00",
-                                                        UI_INFO_KEY_X + 214, 11, 84, 26);
-        lv_obj_set_style_text_font(ui_Running_Person_Value, &lv_font_montserrat_18, 0);
+                                                        UI_INFO_KEY_X + 216, 11, 82, 26);
         lv_obj_set_style_text_color(ui_Running_Person_Value, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
     }
 
@@ -237,8 +235,8 @@ void ui_Screen_Workout_Running_screen_init(void)
     ui_workout_make_title(ui_Screen_Workout_Running, UI_STR_RUN_TITLE,
                           APP_CFG_UI_INFO_X_PX + 12, 42, 170, 34);
     ui_Running_Mode_Value = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_SQUAT,
-                                                  APP_CFG_UI_INFO_X_PX + 186, 44,
-                                                  APP_CFG_UI_INFO_W_PX - 194, 30);
+                                                  APP_CFG_UI_INFO_X_PX + 186, 42,
+                                                  APP_CFG_UI_INFO_W_PX - 194, 26);
     lv_obj_set_style_text_align(ui_Running_Mode_Value, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_color(ui_Running_Mode_Value,
                                 lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
@@ -252,7 +250,7 @@ void ui_Screen_Workout_Running_screen_init(void)
                                          490, 82, 140, 26);
     lv_obj_set_style_text_color(rk, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     ui_Running_Reps_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0",
-                                                  486, 106, 150, 58);
+                                                  490, 106, 150, 58);
     lv_obj_set_style_text_font(ui_Running_Reps_Value, &lv_font_montserrat_46, 0);
     lv_obj_set_style_text_color(ui_Running_Reps_Value,
                                 lv_color_hex(APP_CFG_UI_SKIN_TEXT), 0);
@@ -261,26 +259,25 @@ void ui_Screen_Workout_Running_screen_init(void)
                                          644, 82, 140, 26);
     lv_obj_set_style_text_color(sk, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     ui_Running_Score_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0",
-                                                   640, 106, 150, 58);
+                                                   644, 106, 150, 58);
     lv_obj_set_style_text_font(ui_Running_Score_Value, &lv_font_montserrat_46, 0);
     lv_obj_set_style_text_color(ui_Running_Score_Value,
                                 lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
 
     lv_obj_t *phk = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_PHASE_LABEL,
-                                          490, 172, 56, 26);
+                                          490, 180, 56, 26);
     lv_obj_set_style_text_color(phk, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     ui_Running_Phase_Value = ui_workout_make_label(ui_Screen_Workout_Running,
-                                                   UI_STR_PHASE_READY, 546, 168, 120, 32);
+                                                   UI_STR_PHASE_READY, 546, 180, 110, 26);
     lv_obj_set_style_text_color(ui_Running_Phase_Value,
                                 lv_color_hex(APP_CFG_UI_SKIN_OK), 0);
 
-    /* 标签是中文“节奏”，用默认 CJK 字库；数值仍用 Montserrat 18px。 */
+    /* 「节奏」一行：标签与数值都用中文字库 20px、同一 y，基线完全对齐。 */
     lv_obj_t *tk = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_TEMPO_LABEL,
-                                         664, 172, 40, 24);
+                                         664, 180, 40, 26);
     lv_obj_set_style_text_color(tk, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     ui_Running_Tempo_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0.0 s",
-                                                   706, 168, 84, 32);
-    lv_obj_set_style_text_font(ui_Running_Tempo_Value, &lv_font_montserrat_18, 0);
+                                                   706, 180, 84, 26);
     lv_obj_set_style_text_color(ui_Running_Tempo_Value,
                                 lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
 
