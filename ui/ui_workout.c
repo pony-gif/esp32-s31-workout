@@ -899,6 +899,44 @@ static void ui_workout_switch_screen(lv_obj_t *screen)
 }
 
 
+/* 把训练页看板恢复成「全新一组」。
+ * 只 memset(s_state) 是不够的：label 刷新依赖"值是否变化"，新组的 0 与 s_state 里的 0
+ * 相等，于是上一组的次数/得分/时长会留在屏幕上（用户反馈的"上一项数据没清除"）。
+ * 这里直接写 label，并把 s_state 对齐到显示值，保证后续第一次真实更新一定触发刷新。 */
+static void ui_reset_running_labels(void)
+{
+    if (ui_Screen_Workout_Running == NULL) {
+        return;
+    }
+    lv_label_set_text(ui_Running_Mode_Value, ui_mode_text(s_mode));
+    lv_label_set_text(ui_Running_Phase_Value, ui_phase_text(POSE_PHASE_READY));
+    lv_label_set_text_fmt(ui_Running_Reps_Value, UI_STR_FMT_INT, 0u);
+    lv_label_set_text_fmt(ui_Running_Score_Value, UI_STR_FMT_SCORE, 100u);
+    lv_label_set_text_fmt(ui_Running_Score_Range, UI_STR_FMT_SCORE, 100u);
+    lv_label_set_text_fmt(ui_Running_Score_Align, UI_STR_FMT_SCORE, 100u);
+    lv_label_set_text_fmt(ui_Running_Score_Stable, UI_STR_FMT_SCORE, 100u);
+    lv_label_set_text_fmt(ui_Running_Time_Value, UI_STR_FMT_TIME, 0u);
+    lv_label_set_text_fmt(ui_Running_Hold_Value, UI_STR_FMT_MS, 0.0);
+    lv_label_set_text_fmt(ui_Running_Pass_Value, UI_STR_FMT_PERCENT, 0u);
+    lv_label_set_text(ui_Running_Error_Label, UI_STR_NO_ERROR);
+    if (ui_Running_Tempo_Value != NULL) {
+        lv_label_set_text_fmt(ui_Running_Tempo_Value, UI_STR_FMT_MS, 0.0);
+    }
+    s_prev_rep_ms = 0u;
+
+    s_state.mode = s_mode;
+    s_state.phase = POSE_PHASE_READY;
+    s_state.rep_count = 0u;
+    s_state.hold_ms = 0u;
+    s_state.pass_ratio = 0.0f;
+    s_state.error_mask = 0u;
+    s_state.score_overall = 100u;
+    s_state.score_range = 100u;
+    s_state.score_alignment = 100u;
+    s_state.score_stability = 100u;
+    s_state.low_confidence = 0u;
+}
+
 void ui_workout_show_select(void)
 {
     ui_workout_switch_screen(ui_Screen_Workout_Select);
@@ -920,11 +958,8 @@ void ui_workout_show_running(void)
     s_has_frame = 0u;
     s_display_idx = UI_NO_FRAME_IDX;
     s_render_sig_valid = 0u; /* 进页强制重绘一次 */
-    /* 节奏数值随页重置（否则会保留上一组的 rep 用时）。 */
-    if (ui_Running_Tempo_Value != NULL) {
-        ui_update_label_float(ui_Running_Tempo_Value, UI_STR_FMT_MS, 0.0f);
-    }
-    s_prev_rep_ms = 0u;
+    /* 上一组的次数/得分/时长/节奏全部清空（否则会带着旧数据进新一组）。 */
+    ui_reset_running_labels();
 }
 
 void ui_workout_show_result(void)
@@ -990,6 +1025,8 @@ static void ui_show_countdown(bool show, uint8_t sec)
 static void ui_begin_training(void)
 {
     ui_reset_result();
+    /* ui_reset_result() 只清了缓存，label 上还是上一组的数字 → 这里同步清屏。 */
+    ui_reset_running_labels();
     mock_pose_source_init(&s_mock, s_mode);
     ui_reset_eval();
     s_train_ms = 0u;

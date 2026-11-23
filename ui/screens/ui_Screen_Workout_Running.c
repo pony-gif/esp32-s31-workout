@@ -275,8 +275,10 @@ void ui_Screen_Workout_Running_screen_init(void)
     lv_obj_set_style_text_color(ui_Running_Phase_Value,
                                 lv_color_hex(APP_CFG_UI_SKIN_OK), 0);
 
+    /* 标签用 ASCII（TEMPO），显式设 18px 与数值同高，避免继承 24px 中文行高把行挤满。 */
     lv_obj_t *tk = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_TEMPO_LABEL,
-                                         676, 172, 40, 26);
+                                         660, 174, 52, 22);
+    lv_obj_set_style_text_font(tk, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(tk, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     ui_Running_Tempo_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0.0 s",
                                                    716, 168, 74, 32);

@@ -74,10 +74,18 @@
 /* 两帧间隔超过此值视为掉帧：不做方向判定，也不沿用旧的插值历史。 */
 #define APP_CFG_EVAL_FRAME_GAP_MAX_MS   (600u)   /* 单位: ms；[初值待标定] */
 
-#define APP_CFG_SQUAT_KNEE_BOTTOM_MAX_DEG (95.0f)  /* 单位: 度；[初值待标定] 深蹲底部膝角上限 */
-#define APP_CFG_SQUAT_KNEE_TOP_MIN_DEG    (160.0f) /* 单位: 度；[初值待标定] 深蹲站立膝角下限 */
-#define APP_CFG_PUSHUP_ELBOW_BOTTOM_MAX_DEG (95.0f)/* 单位: 度；[需用验证集标定] 提示词 2：肘角 <95 度 */
-#define APP_CFG_PUSHUP_ELBOW_TOP_MIN_DEG    (155.0f)/*单位: 度；[需用验证集标定] 提示词 2：肘角 >155 度 */
+/* 深蹲 / 俯卧撑的相位阈值。
+ * 2026-11-23 放宽：真人在 2D QVGA 下站立膝角常测到 150~170、蹲底 100~115（透视 + 关键点
+ * 抖动），原来的 95/160 组合几乎只有标准示范动作才满足，导致「很少成功计数」。
+ * 现在改为「蹲到大腿接近平行即算到位、回到接近站立即算完成」，深度不够由幅度分项
+ * （RANGE_SHORT）提示，而不是直接拒绝计数。 */
+#define APP_CFG_SQUAT_KNEE_BOTTOM_MAX_DEG (115.0f) /* 单位: 度；底部 <115 认为到位 */
+#define APP_CFG_SQUAT_KNEE_TOP_MIN_DEG    (145.0f) /* 单位: 度；站立 >=145 认为完成 */
+#define APP_CFG_PUSHUP_ELBOW_BOTTOM_MAX_DEG (110.0f)/* 单位: 度；肘角 <110 认为到位 */
+#define APP_CFG_PUSHUP_ELBOW_TOP_MIN_DEG    (145.0f)/* 单位: 度；肘角 >=145 认为完成 */
+/* 相位滞回：相邻相位阈值之间留死区，避免角度在阈值附近抖动时相位来回跳。
+ * 取值要 << (top - bottom)，否则会在中间地带"粘住"。 */
+#define APP_CFG_FSM_HYST_DEG              (8.0f)   /* 单位: 度 */
 #define APP_CFG_PLANK_TRUNK_TILT_MAX_DEG (15.0f)   /* 单位: 度；[初值待标定] 平板躯干倾角上限 */
 #define APP_CFG_PLANK_HIP_OFFSET_MAX_PX   (24.0f)  /* 单位: px；[初值待标定] 平板髋部允许偏移 */
 
@@ -298,7 +306,7 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #define APP_CFG_EVAL_STAND_HIP_NORM_MAX    (2.60f) /* 单位: 无量纲；[需用验证集标定] 站立姿态髋点归一化高度上限 */
 
 /* 深蹲（正面机位） */
-#define APP_CFG_EVAL_SQUAT_READY_TRUNK_MAX_DEG  (15.0f) /* READY 躯干倾角上限 */
+#define APP_CFG_EVAL_SQUAT_READY_TRUNK_MAX_DEG  (15.0f) /* [仅评分/提示用] 已不再作为相位迁移门槛 */
 #define APP_CFG_EVAL_SQUAT_VALGUS_RATIO         (0.18f) /* 膝偏移 / 髋宽 上限 */
 #define APP_CFG_EVAL_SQUAT_RANGE_SHORT_MIN_DEG  (110.0f)/* BOTTOM 最小膝角 > 此值判幅度不足 */
 #define APP_CFG_EVAL_SQUAT_TRUNK_LEAN_MAX_DEG   (45.0f) /* 躯干过度前倾 */

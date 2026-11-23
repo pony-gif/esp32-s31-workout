@@ -92,8 +92,10 @@
 #define UI_STR_FMT_PAIR           "%s %u"
 #define UI_STR_FMT_TIME           "%u s"
 #define UI_STR_FMT_PERCENT        "%u%%"
-/* 训练页主卡：本次 rep 用时（成熟健身 App 的 tempo 指标） */
-#define UI_STR_TEMPO_LABEL        "节奏"
+/* 训练页主卡：本次 rep 用时（成熟健身 App 的 tempo 指标）。
+ * 注意：本工程的中文字库是"子集字库"，只有已在用的字（如"相位/次数/得分"）。
+ * 新增中文（例如"节奏"）不在字库里会显示成方框，所以这里用 ASCII 标签。 */
+#define UI_STR_TEMPO_LABEL        "TEMPO"
 #define UI_STR_FMT_MS             "%.1f s"
 #define UI_STR_FMT_KB             "%u kb"
 #define UI_STR_FMT_FPS            "%u fps"

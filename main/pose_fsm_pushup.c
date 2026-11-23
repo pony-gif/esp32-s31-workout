@@ -1,6 +1,8 @@
 /*
  * pose_fsm_pushup.c —— 俯卧撑状态迁移与错误检出（任务 D，纯 C）
- * READY 肘角 >155；BOTTOM 肘角 <95 且持续 >=3 帧；COMPLETE 肘角 >155。
+ * 相位判定：READY(肘角 >= top) -> DESCEND(< top-hyst) -> BOTTOM(< bottom)
+ *          -> ASCEND(> bottom+hyst) -> COMPLETE(>= top)；阈值见 app_config.h
+ *          （2026-11-23 放宽到 145/110 + 8° 滞回，与深蹲同策略）。
  * 正面机位肘部易被躯干遮挡：按左右侧可用性自动选侧，单侧可用时只用该侧
  * 并在结果里标记；两侧均不可用输出「关键点丢失」并提示调整机位，
  * 禁止用零坐标硬算。
@@ -26,15 +28,15 @@ void pose_fsm_step_pushup(pose_fsm_t *s, const pose_features_t *feat)
     s->single_side = single;
     pose_fsm_accumulate(s, e, feat);
 
-    /* 掉帧时不做方向判定（间隔过大，角度差不能代表速度）。 */
-    const uint8_t falling = (s->stale != 0u) ? 0u : pose_fsm_falling(s->prev_angle, a, s->dt_ms);
-    const uint8_t rising  = (s->stale != 0u) ? 0u : pose_fsm_rising(s->prev_angle, a, s->dt_ms);
+    /* 与深蹲同策略：只用「肘角 + 滞回」判相位，不再要求运动方向/髋高
+     * （4 fps 下速度门限会随机失效，髋点又常被躯干遮挡）。 */
     const float top = APP_CFG_PUSHUP_ELBOW_TOP_MIN_DEG;
     const float bottom = APP_CFG_PUSHUP_ELBOW_BOTTOM_MAX_DEG;
+    const float hyst = APP_CFG_FSM_HYST_DEG;
 
     switch (s->phase) {
     case POSE_PHASE_READY:
-        if (a < top && falling != 0u) {
+        if (a < top - hyst) {
             pose_fsm_transition(s, POSE_PHASE_DESCEND_OR_FLEX);
         } else {
             pose_fsm_transition(s, POSE_PHASE_READY);
@@ -47,8 +49,8 @@ void pose_fsm_step_pushup(pose_fsm_t *s, const pose_features_t *feat)
         if (a < bottom) {
             s->bottom_seen = 1u;
             pose_fsm_transition(s, POSE_PHASE_BOTTOM);
-        } else if (a >= top && rising != 0u) {
-            /* 未到底部就回升：判为下放不足，且不计一次有效次数。 */
+        } else if (a >= top - hyst) {
+            /* 未到底部就起来（回到接近伸直）：判下放不足，且不计一次有效次数。 */
             if (s->bottom_min_angle > APP_CFG_EVAL_PUSHUP_RANGE_SHORT_MIN_DEG) {
                 pose_fsm_accumulate(s, POSE_ERR_RANGE_SHORT, feat);
             }
@@ -61,16 +63,17 @@ void pose_fsm_step_pushup(pose_fsm_t *s, const pose_features_t *feat)
         if (a < s->bottom_min_angle || s->bottom_min_angle <= 0.0f) {
             s->bottom_min_angle = a;
         }
-        if (a > bottom && rising != 0u) {
+        if (a > bottom + hyst) {
             pose_fsm_transition(s, POSE_PHASE_ASCEND_OR_EXTEND);
         } else {
             pose_fsm_transition(s, POSE_PHASE_BOTTOM);
         }
         break;
     case POSE_PHASE_ASCEND_OR_EXTEND:
-        if (a > top && feat->hip_norm_y < APP_CFG_EVAL_STAND_HIP_NORM_MAX) {
+        /* 回到接近伸直（top - hyst）即计一次，理由同深蹲。 */
+        if (a >= top - hyst) {
             pose_fsm_transition(s, POSE_PHASE_COMPLETE);
-        } else if (a < bottom && falling != 0u) {
+        } else if (a < bottom) {
             pose_fsm_transition(s, POSE_PHASE_BOTTOM);
         } else {
             pose_fsm_transition(s, POSE_PHASE_ASCEND_OR_EXTEND);
