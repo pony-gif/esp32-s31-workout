@@ -21,7 +21,7 @@
 #define UI_STR_CAMERA_HINT_1      "正对镜头 全身入画"
 #define UI_STR_CAMERA_HINT_2      "镜头高度 胸口到腰部"
 #define UI_STR_CAMERA_HINT_3      "俯卧撑可侧向 45 度"
-#define UI_STR_CAMERA_HINT_4      "分数低吗 调整站姿后重试"
+#define UI_STR_CAMERA_HINT_4      "分数低  调整站姿后重试"
 #define UI_STR_BTN_START          "开始"
 #define UI_STR_SELECTED_MARK      "已选择"
 

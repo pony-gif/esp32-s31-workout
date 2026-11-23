@@ -11,7 +11,7 @@ ui_strings.h 需要的 230 个汉字里有 99 个没有字形（显示成方框�
   C:\\Espressif\\tools\\python\\master\\venv\\Scripts\\python.exe tools\\gen_font.py
 """
 import os
-from PIL import Image, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 OTF = os.path.join(ROOT, r'managed_components\lvgl__lvgl\scripts\built_in_font\SourceHanSansSC-Normal.otf')
@@ -33,7 +33,11 @@ chars = sorted(chars, key=ord)
 font = ImageFont.truetype(OTF, SIZE)
 ascent, descent = font.getmetrics()
 line_height = SIZE + descent   # 紧凑行高：20px 字形刚好填满高度 26 的 label
-base_line = descent
+base_line = line_height - ascent - 1
+if base_line < 0:
+    base_line = 0
+# 说明：LVGL 的字形顶部 = line_height - base_line - ascent（相对 label 顶部）。
+# 取 -1 使字形顶距 label 顶部 1px，避免贴边/被裁；原先 base_line=descent 会让顶部超出 4~5px。
 
 glyphs = []          # (unicode, adv_w, box_w, box_h, ofs_x, ofs_y, byte_index)
 bitmap = bytearray()
@@ -45,30 +49,37 @@ for ch in chars:
     except Exception:
         adv = float(SIZE)
     adv_w = int(round(adv * 16.0))
-    mask = font.getmask(ch, mode='L')
-    mw, mh = mask.size
-    if mw <= 0 or mh <= 0:
+    # 关键：把字符画到「文本原点 (0,0) = ascender 顶部」的画布上，再取画布 bbox，
+    # 得到的是相对文本原点的绝对坐标 —— 这才是 LVGL ofs_y 需要的值。
+    # （font.getmask() 的 bbox 是相对字形自身的，像「一」这种居中矮字形会算错、被画到顶部）
+    canvas = Image.new('L', (SIZE + 16, ascent + descent + 4), 0)
+    ImageDraw.Draw(canvas).text((0, 0), ch, font=font, fill=255)
+    bb = canvas.getbbox()
+    if bb is None:
         glyphs.append((cu, adv_w, 0, 0, 0, 0, len(bitmap)))
         continue
-    img = Image.frombytes('L', (mw, mh), bytes(mask))
-    mb = img.getbbox()
-    if mb is None:
-        glyphs.append((cu, adv_w, 0, 0, 0, 0, len(bitmap)))
-        continue
-    img = img.crop(mb)
+    img = canvas.crop(bb)
     bw, bh = img.size
-    ofs_x = mb[0]
-    ofs_y = ascent - mb[3]     # LVGL 约定：基线到字形 box 底部的偏移
+    ofs_x = bb[0]
+    ofs_y = ascent - bb[3]     # LVGL 约定：基线到字形 box 底部的偏移
     px = []
     for y in range(bh):
         for x in range(bw):
-            px.append(img.getpixel((x, y)) * 15 // 255)
+            v = img.getpixel((x, y)) * 15 // 255
+            # 极细笔画（如「一」）抗锯齿后单像素值可能只有 1~3，抬到 4 保证可见
+            if v == 0 and img.getpixel((x, y)) >= 24:
+                v = 4
+            px.append(v)
     idx = len(bitmap)
     for i in range(0, len(px), 2):
         hi = px[i] & 0x0F
         lo = (px[i + 1] & 0x0F) if (i + 1) < len(px) else 0
         bitmap.append((hi << 4) | lo)
     glyphs.append((cu, adv_w, bw, bh, ofs_x, ofs_y, idx))
+    if ch in ('一', '二', '三', '—'):
+        with open(os.path.join(os.environ['TEMP'], 'glyph_one.txt'), 'a', encoding='utf-8') as g:
+            g.write('U+%04X box=%dx%d ofs=(%d,%d) adv=%d px=%s\n'
+                    % (cu, bw, bh, ofs_x, ofs_y, adv_w, px))
 
 # ---- 2) 头文件 ----
 with open(OUT_H, 'w', encoding='utf-8', newline='\n') as f:
