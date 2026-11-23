@@ -4,6 +4,7 @@
  * 流水线顺序（每级可用 app_config.h 里的 APP_CFG_EVAL_*_ENABLED 单独关闭，
  * 供论文做消融实验）：
  *   1. 置信度剔除 + 相邻帧线性插值（最多补 APP_CFG_INTERP_MAX_FRAMES 帧）
+ *      —— 两帧间隔超过 APP_CFG_EVAL_FRAME_GAP_MAX_MS 时清空插值/平滑历史（掉帧保护）
  *   2. 左右肢段长度比约束（APP_CFG_LIMB_RATIO_MIN/MAX）
  *   3. 限幅滤波（单帧位移 > APP_CFG_JUMP_TORSO_RATIO * 躯干长）
  *   4. APP_CFG_SMOOTH_WINDOW_FRAMES 帧滑动平均
@@ -46,6 +47,7 @@ typedef struct {
     uint8_t  height_user_set;
     float    height_cm;
     float    score_min;
+    uint32_t last_ts_ms;                 /* 上一帧时间戳：用于掉帧保护 */
 } pose_filter_t;
 
 /* 初始化。height_cm<=0 或 user_set=0 时回退到默认身高并置 scale_warn。 */

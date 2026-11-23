@@ -26,8 +26,9 @@ void pose_fsm_step_pushup(pose_fsm_t *s, const pose_features_t *feat)
     s->single_side = single;
     pose_fsm_accumulate(s, e, feat);
 
-    const uint8_t falling = pose_fsm_falling(s->prev_angle, a);
-    const uint8_t rising  = pose_fsm_rising(s->prev_angle, a);
+    /* 掉帧时不做方向判定（间隔过大，角度差不能代表速度）。 */
+    const uint8_t falling = (s->stale != 0u) ? 0u : pose_fsm_falling(s->prev_angle, a, s->dt_ms);
+    const uint8_t rising  = (s->stale != 0u) ? 0u : pose_fsm_rising(s->prev_angle, a, s->dt_ms);
     const float top = APP_CFG_PUSHUP_ELBOW_TOP_MIN_DEG;
     const float bottom = APP_CFG_PUSHUP_ELBOW_BOTTOM_MAX_DEG;
 

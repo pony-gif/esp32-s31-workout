@@ -92,6 +92,8 @@
 #define UI_STR_FMT_PAIR           "%s %u"
 #define UI_STR_FMT_TIME           "%u s"
 #define UI_STR_FMT_PERCENT        "%u%%"
+/* 训练页主卡：本次 rep 用时（成熟健身 App 的 tempo 指标） */
+#define UI_STR_TEMPO_LABEL        "节奏"
 #define UI_STR_FMT_MS             "%.1f s"
 #define UI_STR_FMT_KB             "%u kb"
 #define UI_STR_FMT_FPS            "%u fps"

@@ -192,6 +192,18 @@ uint8_t pose_filter_run(pose_filter_t *s, const pose_frame_t *in,
     }
     memcpy(out, in, sizeof(*out));
 
+    /* 掉帧保护：本机推理 3~4 fps 且会偶发掉帧。两帧间隔超过上限时，
+     * 上一帧的关键点已不能代表当前姿态 —— 清空插值计数与滑动窗口，
+     * 避免把 1 秒前的点混进当前帧（会让角度突变、误判相位）。 */
+    const uint32_t gap = (s->last_ts_ms != 0u && in->timestamp_ms > s->last_ts_ms)
+                             ? (in->timestamp_ms - s->last_ts_ms) : 0u;
+    if (gap > APP_CFG_EVAL_FRAME_GAP_MAX_MS) {
+        memset(s->miss, 0, sizeof(s->miss));
+        s->hist_len = 0u;
+        s->hist_pos = 0u;
+    }
+    s->last_ts_ms = in->timestamp_ms;
+
     float xy[APP_KP_COUNT][2];
     uint8_t ok[APP_KP_COUNT];
     uint32_t valid = 0u;

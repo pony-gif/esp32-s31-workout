@@ -28,6 +28,7 @@ extern lv_obj_t * ui_Running_Status_Label;   /* 兼容保留（不再创建，�
 extern lv_obj_t * ui_Running_Fps_Value;
 extern lv_obj_t * ui_Running_PoseFps_Value;
 extern lv_obj_t * ui_Running_Person_Value;
+extern lv_obj_t * ui_Running_Tempo_Value;   /* 主卡「节奏」：本次 rep 用时 */
 /* 画布顶层提示（暂停时显示）与倒计时大字 */
 extern lv_obj_t * ui_Running_Hint_Label;
 extern lv_obj_t * ui_Running_Countdown_Label;

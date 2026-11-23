@@ -43,6 +43,37 @@
 #define APP_CFG_FSM_COMPLETE_MIN_FRAMES (1u)    /* 单位: 帧；[初值待标定] 完成态最少停留 */
 #define APP_CFG_FSM_HOLD_MIN_FRAMES    (10u)    /* 单位: 帧；[初值待标定] 平板 HOLD 最少停留 */
 
+/* ==========================================================================
+ * 三-B、时间语义门限（本机推理只有 3~4 fps 且随负载波动，帧数门限不可复现）
+ *
+ * 原 *_MIN_FRAMES / *_WINDOW_FRAMES 的语义随帧率漂移：3 帧在 4.2 fps 下是 710 ms，
+ * 在 3.0 fps 下是 1000 ms。下面这套毫秒门限由 pose_fsm 直接使用，帧数宏仅作为
+ * 「3.5 fps 下的等效值」保留（论文里做对照时可以引用）。
+ * ========================================================================== */
+/* 阶段停留门限（毫秒）。
+ * 重要：本机每帧约 250~330 ms，一次深蹲只有 5~7 帧 —— 如果每个阶段都要求
+ * 「停留 N 帧/几百毫秒」，一次 rep 的确认成本会超过动作本身（原来的 3+2+3+2 帧
+ * 合计约 2.8 s，比一次深蹲还长，导致漏计）。因此这里只对「底部真的停住」保留
+ * 门限，其余阶段单帧即可迁移；抗抖动交给错误持续确认（ERR_CONFIRM_MS）与
+ * 5 帧滑动平均，而不是靠拖长每个阶段。 */
+#define APP_CFG_FSM_READY_MIN_MS        (0u)     /* 不在 READY 上耗时 */
+#define APP_CFG_FSM_DESCEND_MIN_MS      (0u)     /* 单帧即可下放 */
+#define APP_CFG_FSM_BOTTOM_MIN_MS       (300u)   /* 底部停住（>=1 帧 @3.5fps），防止"抖一下"就算一次 */
+#define APP_CFG_FSM_ASCEND_MIN_MS       (0u)     /* 单帧即可上起 */
+#define APP_CFG_FSM_COMPLETE_MIN_MS     (0u)
+#define APP_CFG_FSM_HOLD_MIN_MS         (0u)     /* 平板支撑由 hold_ms 连续计时，不需要确认门限 */
+/* 运动方向判定改成速度门限（deg/s），不再依赖帧率。原 2°/帧 @3.5fps ≈ 7°/s。 */
+#define APP_CFG_EVAL_DIR_MIN_DEG_PER_S  (7.0f)   /* 单位: 度/秒；[需用验证集标定] */
+/* 错误必须持续这么久才计入 error_mask：低帧率下单帧误检不再直接扣分。 */
+#define APP_CFG_EVAL_ERR_CONFIRM_MS     (600u)   /* 单位: ms；[需用验证集标定] */
+/* 错误/阶段确认的「帧数兜底」：满足 时间门限 或 连续帧数 任一即确认。
+ * 本机 3~4 fps（250~330 ms/帧）时 2 帧 ≈ 500~660 ms，与 600 ms 等价；
+ * mock 源 10 fps（100 ms/帧）时 2 帧 = 200 ms，保证单元测试与演示仍能检出 2 帧错误。 */
+#define APP_CFG_EVAL_ERR_CONFIRM_FRAMES (2u)     /* 单位: 帧；错误连续帧数兜底 */
+#define APP_CFG_FSM_MIN_CONFIRM_FRAMES  (2u)     /* 单位: 帧；阶段停留帧数兜底 */
+/* 两帧间隔超过此值视为掉帧：不做方向判定，也不沿用旧的插值历史。 */
+#define APP_CFG_EVAL_FRAME_GAP_MAX_MS   (600u)   /* 单位: ms；[初值待标定] */
+
 #define APP_CFG_SQUAT_KNEE_BOTTOM_MAX_DEG (95.0f)  /* 单位: 度；[初值待标定] 深蹲底部膝角上限 */
 #define APP_CFG_SQUAT_KNEE_TOP_MIN_DEG    (160.0f) /* 单位: 度；[初值待标定] 深蹲站立膝角下限 */
 #define APP_CFG_PUSHUP_ELBOW_BOTTOM_MAX_DEG (95.0f)/* 单位: 度；[需用验证集标定] 提示词 2：肘角 <95 度 */
@@ -172,8 +203,9 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 /* 推理任务绑核：235 ms 的前向独占一个核，避免拖慢采集/渲染。 */
 #define APP_CFG_INFER_TASK_CORE         (1)
 /* 性能实测辅助：1 = 开机直接进入训练页并开始推理（跳过触摸交互）。
- * 仅用于自动化测帧率/推理耗时；交付固件必须为 0。 */
-#define APP_CFG_UI_AUTOSTART_TRAINING   (0u)
+ * 当前默认 1：本轮参数栏改版需要开机能直接看到训练页（GT911 触摸在部分板子上
+ * 会报 I2C 超时，点不动）。正式交付请在验收后改回 0，恢复"选择页 → 点进训练页"。 */
+#define APP_CFG_UI_AUTOSTART_TRAINING   (1u)
 /* 推理链路逐轮诊断（[infer] 日志）：默认关闭；排查「有帧拿不到 / 单轮过慢」时改 1。 */
 #define APP_CFG_UI_INFER_DIAG           (0u)
 /* 启动时是否打印 ESP-DL 每层 latency（dl::Model::profile(true)）。
@@ -262,7 +294,7 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #define APP_CFG_EVAL_SCALE_MIN_PX_PER_CM   (0.5f)  /* 单位: px/cm；[需用验证集标定] 标定合理下限 */
 #define APP_CFG_EVAL_SCALE_MAX_PX_PER_CM   (8.0f)  /* 单位: px/cm；[需用验证集标定] 标定合理上限 */
 #define APP_CFG_EVAL_MIN_VALID_KP          (9u)    /* 单位: 个；[需用验证集标定] 少于此数报关键点丢失 */
-#define APP_CFG_EVAL_DIR_MIN_DEG           (2.0f)  /* 单位: 度/帧；[需用验证集标定] 判定运动方向的最小角度变化 */
+#define APP_CFG_EVAL_DIR_MIN_DEG           (2.0f)  /* [已废弃] 帧率相关；方向判定改用 APP_CFG_EVAL_DIR_MIN_DEG_PER_S（deg/s） */
 #define APP_CFG_EVAL_STAND_HIP_NORM_MAX    (2.60f) /* 单位: 无量纲；[需用验证集标定] 站立姿态髋点归一化高度上限 */
 
 /* 深蹲（正面机位） */

@@ -150,6 +150,7 @@ static uint32_t s_label_updates;
  * s_render_win / s_log_prev_frames 只用于串口日志窗口诊断。 */
 static volatile uint32_t s_disp_fps;
 static uint32_t s_prev_frame_count;
+static uint32_t s_prev_rep_ms;     /* 上次显示的 rep 用时（避免重复 set_text） */
 /* 骨架帧率：每秒新增的骨架帧数（s_pose_seq 增量），与画面 fps 区分开。 */
 static volatile uint32_t s_pose_fps;
 static uint32_t s_prev_pose_fps;
@@ -791,10 +792,17 @@ void ui_workout_render_eval(const eval_result_t *r)
         s_state.pass_ratio = r->pass_ratio;
         ui_update_label_if_changed(ui_Running_Pass_Value, UI_STR_FMT_PERCENT, pass_pct);
     }
-    if (r->error_mask != s_state.error_mask) {
-        s_state.error_mask = r->error_mask;
-        lv_label_set_text(ui_Running_Error_Label, ui_error_text(r->error_mask));
+    /* 提示用 warn_mask（当前确认的错误）；error_mask 仍作为历史累计参与评分/统计。 */
+    if (r->warn_mask != s_state.error_mask) {
+        s_state.error_mask = r->warn_mask;
+        lv_label_set_text(ui_Running_Error_Label, ui_error_text(r->warn_mask));
         s_label_updates++;
+    }
+    /* 节奏：最近一次 rep 用时（毫秒），成熟健身 App 的 tempo 指标。 */
+    if (ui_Running_Tempo_Value != NULL && r->rep_ms != s_prev_rep_ms) {
+        s_prev_rep_ms = r->rep_ms;
+        ui_update_label_float(ui_Running_Tempo_Value, UI_STR_FMT_MS,
+                              (float)r->rep_ms / 1000.0f);
     }
     if (r->low_confidence != s_state.low_confidence) {
         s_state.low_confidence = r->low_confidence;
@@ -912,6 +920,11 @@ void ui_workout_show_running(void)
     s_has_frame = 0u;
     s_display_idx = UI_NO_FRAME_IDX;
     s_render_sig_valid = 0u; /* 进页强制重绘一次 */
+    /* 节奏数值随页重置（否则会保留上一组的 rep 用时）。 */
+    if (ui_Running_Tempo_Value != NULL) {
+        ui_update_label_float(ui_Running_Tempo_Value, UI_STR_FMT_MS, 0.0f);
+    }
+    s_prev_rep_ms = 0u;
 }
 
 void ui_workout_show_result(void)

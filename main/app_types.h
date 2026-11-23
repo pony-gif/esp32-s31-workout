@@ -138,7 +138,8 @@ typedef struct {
     uint32_t     rep_count;        /* 累计次数 */
     uint32_t     hold_ms;          /* 平板支撑保持时长，单位 ms */
     float        pass_ratio;       /* 合格帧 / 总帧，0.0~1.0 */
-    pose_error_t error_mask;       /* pose_error_t 位掩码 */
+    pose_error_t error_mask;       /* 历史累计错误（评分/统计用） */
+    pose_error_t warn_mask;        /* 当前确认需提示的错误（UI 单条提示用） */
     uint8_t      score_range;      /* 幅度分 0~100 */
     uint8_t      score_alignment;  /* 对线分 0~100 */
     uint8_t      score_stability;  /* 稳定分 0~100 */
@@ -146,7 +147,9 @@ typedef struct {
     uint8_t      weakest_item;     /* score_item_t，最低分项 */
     uint8_t      counted;          /* 本次是否已完成一次计数：0/1 */
     uint8_t      low_confidence;   /* 置信度不足标记：0/1 */
-    uint8_t      reserved[1];      /* 显式填充 */
+    uint8_t      reserved8[1];     /* 显式填充，把下面的 uint32 对齐到 4 字节 */
+    uint32_t     rep_ms;           /* 本次 rep 用时（下放+上起），ms；无 rep 时为 0 */
+    uint32_t     bottom_ms;        /* 本次 BOTTOM 停留时长，ms */
 } eval_result_t;
 
 /* 语音指令。由语音识别模块写，经事件总线投递到 evaluator_task。 */

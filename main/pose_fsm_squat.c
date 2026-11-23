@@ -1,7 +1,8 @@
 /*
  * pose_fsm_squat.c —— 深蹲状态迁移与错误检出（任务 D，纯 C，正面机位）
- * READY 膝角 >160 且躯干倾角 <15；BOTTOM 膝角 <95 且持续 >=3 帧；
- * COMPLETE 膝角 >160。阶段迁移由角度、髋点归一化高度与帧间方向共同判定。
+ * READY 膝角 >160 且躯干倾角 <15；BOTTOM 膝角 <95 且停留 >= APP_CFG_FSM_BOTTOM_MIN_MS；
+ * COMPLETE 膝角 >160。阶段迁移由角度、髋点归一化高度与「角度变化速度(deg/s)」共同判定，
+ * 与推理帧率无关（本机 3~4 fps 波动）。
  */
 #include "pose_fsm.h"
 
@@ -18,8 +19,9 @@ void pose_fsm_step_squat(pose_fsm_t *s, const pose_features_t *feat)
     }
     pose_fsm_accumulate(s, pose_rules_squat(feat, s->phase, s->bottom_min_angle), feat);
 
-    const uint8_t falling = pose_fsm_falling(s->prev_angle, a);
-    const uint8_t rising  = pose_fsm_rising(s->prev_angle, a);
+    /* 掉帧时不做方向判定（间隔过大，角度差不能代表速度）。 */
+    const uint8_t falling = (s->stale != 0u) ? 0u : pose_fsm_falling(s->prev_angle, a, s->dt_ms);
+    const uint8_t rising  = (s->stale != 0u) ? 0u : pose_fsm_rising(s->prev_angle, a, s->dt_ms);
     const float top = APP_CFG_SQUAT_KNEE_TOP_MIN_DEG;
     const float bottom = APP_CFG_SQUAT_KNEE_BOTTOM_MAX_DEG;
 
