@@ -28,6 +28,12 @@ void pose_fsm_step_pushup(pose_fsm_t *s, const pose_features_t *feat)
     s->single_side = single;
     pose_fsm_accumulate(s, e, feat);
 
+    /* 关键角度（训练页左列显示）：平均肘角 / 左肘 / 右肘 / 躯干共线偏差 */
+    s->ang_main_deg = feat->elbow_mean_deg;
+    s->ang_left_deg = feat->elbow_deg[PF_SIDE_L];
+    s->ang_right_deg = feat->elbow_deg[PF_SIDE_R];
+    s->ang_aux_deg = feat->collinear_dev_deg;
+
     /* 与深蹲同策略：只用「肘角 + 滞回」判相位，不再要求运动方向/髋高
      * （4 fps 下速度门限会随机失效，髋点又常被躯干遮挡）。 */
     const float top = APP_CFG_PUSHUP_ELBOW_TOP_MIN_DEG;

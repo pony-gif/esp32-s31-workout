@@ -156,6 +156,14 @@ typedef struct {
     uint8_t      reserved8[1];     /* 显式填充，把下面的 uint32 对齐到 4 字节 */
     uint32_t     rep_ms;           /* 本次 rep 用时（下放+上起），ms；无 rep 时为 0 */
     uint32_t     bottom_ms;        /* 本次 BOTTOM 停留时长，ms */
+    /* ---- 关键关节角度（训练页按当前动作显示，0 表示该角度不可用）----
+     * 深蹲  : main=平均膝角  left=左膝  right=右膝   aux=躯干倾角
+     * 俯卧撑: main=平均肘角  left=左肘  right=右肘   aux=躯干共线偏差
+     * 平板  : main=共线偏差  left=髋偏移x100          aux=躯干倾角 */
+    float        ang_main_deg;
+    float        ang_left_deg;
+    float        ang_right_deg;
+    float        ang_aux_deg;
 } eval_result_t;
 
 /* 语音指令。由语音识别模块写，经事件总线投递到 evaluator_task。 */

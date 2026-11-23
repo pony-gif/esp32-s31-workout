@@ -19,6 +19,10 @@ extern lv_obj_t * ui_Running_Score_Value;
 extern lv_obj_t * ui_Running_Score_Range;
 extern lv_obj_t * ui_Running_Score_Align;
 extern lv_obj_t * ui_Running_Score_Stable;
+/* 左列「关键角度」三格的字段名 label（按动作动态改文字：膝角/肘角/共线…） */
+extern lv_obj_t * ui_Running_Ang_Key1;
+extern lv_obj_t * ui_Running_Ang_Key2;
+extern lv_obj_t * ui_Running_Ang_Key3;
 extern lv_obj_t * ui_Running_Time_Value;
 extern lv_obj_t * ui_Running_Hold_Value;
 extern lv_obj_t * ui_Running_Pass_Value;

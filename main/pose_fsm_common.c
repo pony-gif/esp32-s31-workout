@@ -244,6 +244,11 @@ void pose_fsm_fill_result(const pose_fsm_t *s, eval_result_t *out)
     out->warn_mask = s->warn_mask;
     out->rep_ms = s->rep_ms;
     out->bottom_ms = s->bottom_ms;
+    /* 关键关节角度（训练页按动作显示） */
+    out->ang_main_deg = s->ang_main_deg;
+    out->ang_left_deg = s->ang_left_deg;
+    out->ang_right_deg = s->ang_right_deg;
+    out->ang_aux_deg = s->ang_aux_deg;
     out->score_range = s->scores[SCORE_ITEM_RANGE];
     out->score_alignment = s->scores[SCORE_ITEM_ALIGNMENT];
     out->score_stability = s->scores[SCORE_ITEM_STABILITY];

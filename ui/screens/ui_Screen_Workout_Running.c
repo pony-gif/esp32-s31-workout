@@ -23,6 +23,9 @@ lv_obj_t * ui_Running_Score_Value = NULL;
 lv_obj_t * ui_Running_Score_Range = NULL;
 lv_obj_t * ui_Running_Score_Align = NULL;
 lv_obj_t * ui_Running_Score_Stable = NULL;
+lv_obj_t * ui_Running_Ang_Key1 = NULL;
+lv_obj_t * ui_Running_Ang_Key2 = NULL;
+lv_obj_t * ui_Running_Ang_Key3 = NULL;
 lv_obj_t * ui_Running_Time_Value = NULL;
 lv_obj_t * ui_Running_Hold_Value = NULL;
 lv_obj_t * ui_Running_Pass_Value = NULL;
@@ -87,14 +90,17 @@ static void on_end(lv_event_t * e)
 #define UI_INFO_ROW_H    (27)
 #define UI_INFO_STEP_Y   (25)   /* 训练参数行距（比原来 +3px，更易读） */
 
-/* 次卡网格项：左列/右列各一个「标签 + 数值」，行高 30、间距 6。
- * 标签与数值都不显式设字体（中文需要继承皮肤里的 CJK 字体）。 */
+/* 次卡网格项：左列/右列各一个「标签 + 数值」，行高 26。
+ * key_out 非空时回传字段名 label 指针（左列三格要按动作动态改文字）。 */
 static lv_obj_t *add_grid_item(lv_obj_t *parent, const char *name, const char *init,
                                int32_t key_x, int32_t y, int32_t key_w,
-                               int32_t val_x, int32_t val_w)
+                               int32_t val_x, int32_t val_w, lv_obj_t **key_out)
 {
     lv_obj_t *key = ui_workout_make_label(parent, name, key_x, y, key_w, 26);
     lv_obj_set_style_text_color(key, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
+    if (key_out != NULL) {
+        *key_out = key;
+    }
     lv_obj_t *val = ui_workout_make_label(parent, init, val_x, y, val_w, 26);
     /* 数值用 Montserrat 24px，并右对齐到列尾 → 形成整齐的表格观感。 */
     lv_obj_set_style_text_font(val, &lv_font_montserrat_24, 0);
@@ -285,18 +291,20 @@ void ui_Screen_Workout_Running_screen_init(void)
     (void)ui_workout_make_panel(ui_Screen_Workout_Running,
                                 APP_CFG_UI_INFO_X_PX + 4, 226,
                                 APP_CFG_UI_INFO_W_PX - 8, 118);
-    ui_Running_Score_Range  = add_grid_item(ui_Screen_Workout_Running, UI_STR_SCORE_RANGE,
-                                            UI_STR_FMT_SCORE, 490, 234, 56, 548, 86);
-    ui_Running_Score_Align  = add_grid_item(ui_Screen_Workout_Running, UI_STR_SCORE_ALIGN,
-                                            UI_STR_FMT_SCORE, 490, 270, 56, 548, 86);
-    ui_Running_Score_Stable = add_grid_item(ui_Screen_Workout_Running, UI_STR_SCORE_STABLE,
-                                            UI_STR_FMT_SCORE, 490, 306, 56, 548, 86);
+    /* 左列：按当前动作动态显示关键角度（深蹲 膝角/左膝/右膝 → 俯卧撑 肘角/左肘/右肘
+     * → 平板 共线/髋偏/躯干）；右列仍为 时间/保持/达标。 */
+    ui_Running_Score_Range  = add_grid_item(ui_Screen_Workout_Running, UI_STR_ANG_KNEE,
+                                            "-", 490, 234, 56, 548, 86, &ui_Running_Ang_Key1);
+    ui_Running_Score_Align  = add_grid_item(ui_Screen_Workout_Running, UI_STR_ANG_LKNEE,
+                                            "-", 490, 270, 56, 548, 86, &ui_Running_Ang_Key2);
+    ui_Running_Score_Stable = add_grid_item(ui_Screen_Workout_Running, UI_STR_ANG_RKNEE,
+                                            "-", 490, 306, 56, 548, 86, &ui_Running_Ang_Key3);
     ui_Running_Time_Value   = add_grid_item(ui_Screen_Workout_Running, UI_STR_TIME_LABEL,
-                                            "0 s", 644, 234, 56, 702, 86);
+                                            "0 s", 644, 234, 56, 702, 86, NULL);
     ui_Running_Hold_Value   = add_grid_item(ui_Screen_Workout_Running, UI_STR_HOLD_LABEL,
-                                            "0.0 s", 644, 270, 56, 702, 86);
+                                            "0.0 s", 644, 270, 56, 702, 86, NULL);
     ui_Running_Pass_Value   = add_grid_item(ui_Screen_Workout_Running, UI_STR_PASS_LABEL,
-                                            UI_STR_FMT_PERCENT, 644, 306, 56, 702, 86);
+                                            UI_STR_FMT_PERCENT, 644, 306, 56, 702, 86, NULL);
 
     /* 错误提示条 */
     lv_obj_t *warn = ui_workout_make_panel(ui_Screen_Workout_Running,

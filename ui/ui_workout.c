@@ -151,6 +151,8 @@ static uint32_t s_label_updates;
 static volatile uint32_t s_disp_fps;
 static uint32_t s_prev_frame_count;
 static uint32_t s_prev_rep_ms;     /* 上次显示的 rep 用时（避免重复 set_text） */
+/* 左列「关键角度」当前对应的动作（-1 = 尚未设置，强制首次刷新字段名） */
+static int32_t s_ang_mode = -1;
 /* 骨架帧率：每秒新增的骨架帧数（s_pose_seq 增量），与画面 fps 区分开。 */
 static volatile uint32_t s_pose_fps;
 static uint32_t s_prev_pose_fps;
@@ -783,17 +785,44 @@ void ui_workout_render_eval(const eval_result_t *r)
         s_state.score_overall = r->last_score_overall;
         ui_update_label_if_changed(ui_Running_Score_Value, UI_STR_FMT_SCORE, r->last_score_overall);
     }
-    if (r->last_score_range != s_state.score_range) {
-        s_state.score_range = r->last_score_range;
-        ui_update_label_if_changed(ui_Running_Score_Range, UI_STR_FMT_SCORE, r->last_score_range);
+    /* 左列三格：显示当前动作的关键关节角度；字段名随动作切换
+     *   深蹲  膝角 / 左膝 / 右膝
+     *   俯卧撑 肘角 / 左肘 / 右肘
+     *   平板  共线 / 髋偏 / 躯干 */
+    if (r->mode != s_ang_mode) {
+        s_ang_mode = r->mode;
+        const char *k1 = UI_STR_ANG_KNEE;
+        const char *k2 = UI_STR_ANG_LKNEE;
+        const char *k3 = UI_STR_ANG_RKNEE;
+        if (r->mode == WORKOUT_PUSHUP) {
+            k1 = UI_STR_ANG_ELBOW;
+            k2 = UI_STR_ANG_LELBOW;
+            k3 = UI_STR_ANG_RELBOW;
+        } else if (r->mode == WORKOUT_PLANK) {
+            k1 = UI_STR_ANG_COLLINEAR;
+            k2 = UI_STR_ANG_HIPOFF;
+            k3 = UI_STR_ANG_TRUNK;
+        }
+        if (ui_Running_Ang_Key1 != NULL) { lv_label_set_text(ui_Running_Ang_Key1, k1); }
+        if (ui_Running_Ang_Key2 != NULL) { lv_label_set_text(ui_Running_Ang_Key2, k2); }
+        if (ui_Running_Ang_Key3 != NULL) { lv_label_set_text(ui_Running_Ang_Key3, k3); }
+        s_label_updates += 3u;
     }
-    if (r->last_score_alignment != s_state.score_alignment) {
-        s_state.score_alignment = r->last_score_alignment;
-        ui_update_label_if_changed(ui_Running_Score_Align, UI_STR_FMT_SCORE, r->last_score_alignment);
+    /* 角度取整后与缓存比较，避免每帧都 set_text */
+    const uint32_t ang1 = (uint32_t)(r->ang_main_deg + 0.5f);
+    const uint32_t ang2 = (uint32_t)(r->ang_left_deg + 0.5f);
+    const uint32_t ang3 = (uint32_t)(r->ang_right_deg + 0.5f);
+    if (ang1 != s_state.score_range) {
+        s_state.score_range = (uint8_t)ang1;
+        ui_update_label_float(ui_Running_Score_Range, UI_STR_FMT_DEG, r->ang_main_deg);
     }
-    if (r->last_score_stability != s_state.score_stability) {
-        s_state.score_stability = r->last_score_stability;
-        ui_update_label_if_changed(ui_Running_Score_Stable, UI_STR_FMT_SCORE, r->last_score_stability);
+    if (ang2 != s_state.score_alignment) {
+        s_state.score_alignment = (uint8_t)ang2;
+        ui_update_label_float(ui_Running_Score_Align, UI_STR_FMT_DEG, r->ang_left_deg);
+    }
+    if (ang3 != s_state.score_stability) {
+        s_state.score_stability = (uint8_t)ang3;
+        ui_update_label_float(ui_Running_Score_Stable, UI_STR_FMT_DEG, r->ang_right_deg);
     }
     if (r->hold_ms != s_state.hold_ms) {
         s_state.hold_ms = r->hold_ms;
@@ -926,9 +955,20 @@ static void ui_reset_running_labels(void)
     lv_label_set_text(ui_Running_Phase_Value, ui_phase_text(POSE_PHASE_READY));
     lv_label_set_text_fmt(ui_Running_Reps_Value, UI_STR_FMT_INT, 0u);
     lv_label_set_text_fmt(ui_Running_Score_Value, UI_STR_FMT_SCORE, 100u);
-    lv_label_set_text_fmt(ui_Running_Score_Range, UI_STR_FMT_SCORE, 100u);
-    lv_label_set_text_fmt(ui_Running_Score_Align, UI_STR_FMT_SCORE, 100u);
-    lv_label_set_text_fmt(ui_Running_Score_Stable, UI_STR_FMT_SCORE, 100u);
+    lv_label_set_text(ui_Running_Score_Range, "-");
+    lv_label_set_text(ui_Running_Score_Align, "-");
+    lv_label_set_text(ui_Running_Score_Stable, "-");
+    /* 左列字段名按当前动作立即恢复（深蹲 膝角 / 俯卧撑 肘角 / 平板 共线） */
+    if (ui_Running_Ang_Key1 != NULL) {
+        const uint8_t is_push  = (uint8_t)(s_mode == WORKOUT_PUSHUP);
+        const uint8_t is_plank = (uint8_t)(s_mode == WORKOUT_PLANK);
+        lv_label_set_text(ui_Running_Ang_Key1,
+                          is_push ? UI_STR_ANG_ELBOW : (is_plank ? UI_STR_ANG_COLLINEAR : UI_STR_ANG_KNEE));
+        lv_label_set_text(ui_Running_Ang_Key2,
+                          is_push ? UI_STR_ANG_LELBOW : (is_plank ? UI_STR_ANG_HIPOFF : UI_STR_ANG_LKNEE));
+        lv_label_set_text(ui_Running_Ang_Key3,
+                          is_push ? UI_STR_ANG_RELBOW : (is_plank ? UI_STR_ANG_TRUNK : UI_STR_ANG_RKNEE));
+    }
     lv_label_set_text_fmt(ui_Running_Time_Value, UI_STR_FMT_TIME, 0u);
     lv_label_set_text_fmt(ui_Running_Hold_Value, UI_STR_FMT_MS, 0.0);
     lv_label_set_text_fmt(ui_Running_Pass_Value, UI_STR_FMT_PERCENT, 0u);
@@ -945,9 +985,11 @@ static void ui_reset_running_labels(void)
     s_state.pass_ratio = 0.0f;
     s_state.error_mask = 0u;
     s_state.score_overall = 100u;
-    s_state.score_range = 100u;
-    s_state.score_alignment = 100u;
-    s_state.score_stability = 100u;
+    /* 左列三格显示角度：255 表示"待更新"（角度范围 0~180） */
+    s_state.score_range = 255u;
+    s_state.score_alignment = 255u;
+    s_state.score_stability = 255u;
+    s_ang_mode = -1;              /* 强制下次 eval 重新设置字段名 */
     s_state.low_confidence = 0u;
 }
 

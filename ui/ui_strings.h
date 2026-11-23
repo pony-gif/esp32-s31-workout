@@ -34,6 +34,16 @@
 #define UI_STR_SCORE_RANGE        "幅度"
 #define UI_STR_SCORE_ALIGN        "对线"
 #define UI_STR_SCORE_STABLE       "稳定"
+/* 训练页左列：按当前动作显示关键关节角度（取代原来的幅度/对线/稳定） */
+#define UI_STR_ANG_KNEE           "膝角"
+#define UI_STR_ANG_LKNEE          "左膝"
+#define UI_STR_ANG_RKNEE          "右膝"
+#define UI_STR_ANG_ELBOW          "肘角"
+#define UI_STR_ANG_LELBOW         "左肘"
+#define UI_STR_ANG_RELBOW         "右肘"
+#define UI_STR_ANG_COLLINEAR      "共线"
+#define UI_STR_ANG_HIPOFF         "髋偏"
+#define UI_STR_ANG_TRUNK          "躯干"
 #define UI_STR_TIME_LABEL         "时间"
 #define UI_STR_HOLD_LABEL         "保持"
 #define UI_STR_PASS_LABEL         "达标"
@@ -96,6 +106,8 @@
 /* 训练页主卡：本次 rep 用时（成熟健身 App 的 tempo 指标） */
 #define UI_STR_TEMPO_LABEL        "节奏"
 #define UI_STR_FMT_MS             "%.1f s"
+/* 角度显示（训练页左列三格） */
+#define UI_STR_FMT_DEG            "%.0f°"
 #define UI_STR_FMT_KB             "%u kb"
 #define UI_STR_FMT_FPS            "%u fps"
 /* 状态栏 7 个参数：模型, 状态标签, 内存标签, 内存值, 帧率标签, 帧数值, 唤醒状态 */

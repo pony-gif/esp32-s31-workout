@@ -60,6 +60,11 @@ typedef struct {
     uint8_t  last_range;
     uint8_t  last_alignment;
     uint8_t  last_stability;
+    /* ---- 关键关节角度（每帧从 pose_features 拷贝，供训练页显示）---- */
+    float    ang_main_deg;
+    float    ang_left_deg;
+    float    ang_right_deg;
+    float    ang_aux_deg;
     uint8_t  scores[3];
     uint8_t  score_overall;
     uint8_t  weakest_item;

@@ -26,6 +26,12 @@ void pose_fsm_step_squat(pose_fsm_t *s, const pose_features_t *feat)
     }
     pose_fsm_accumulate(s, pose_rules_squat(feat, s->phase, s->bottom_min_angle), feat);
 
+    /* 关键角度（训练页左列显示）：平均膝角 / 左膝 / 右膝 / 躯干倾角 */
+    s->ang_main_deg = feat->knee_mean_deg;
+    s->ang_left_deg = feat->knee_deg[PF_SIDE_L];
+    s->ang_right_deg = feat->knee_deg[PF_SIDE_R];
+    s->ang_aux_deg = feat->trunk_tilt_deg;
+
     const float top = APP_CFG_SQUAT_KNEE_TOP_MIN_DEG;
     const float bottom = APP_CFG_SQUAT_KNEE_BOTTOM_MAX_DEG;
     const float hyst = APP_CFG_FSM_HYST_DEG;
