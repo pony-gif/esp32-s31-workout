@@ -44,6 +44,8 @@ static lv_obj_t *add_result_row(lv_obj_t *parent, const char *name, const char *
     lv_obj_t *key = ui_workout_make_label(parent, name, 70, *y, 320, 30);
     lv_obj_set_style_text_color(key, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     lv_obj_t *val = ui_workout_make_label(parent, init, 430, *y, 280, 30);
+    /* 数值用 Montserrat 24px（CJK 字体固定 16px，数字会偏小）。 */
+    lv_obj_set_style_text_font(val, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(val, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
     *y += 32;
     return val;
@@ -90,6 +92,7 @@ void ui_Screen_Workout_Result_screen_init(void)
     ui_workout_make_label(ui_Screen_Workout_Result, UI_STR_RESULT_ERRORS, 60, 370, 200, 28);
     ui_Result_Errors_Value = ui_workout_make_label(ui_Screen_Workout_Result, UI_STR_FMT_INT,
                                                    270, 370, 470, 28);
+    lv_obj_set_style_text_font(ui_Result_Errors_Value, &lv_font_montserrat_24, 0);
 
     /* 主 CTA + 次要按钮 */
     ui_Result_Btn_Again = ui_workout_make_cta(ui_Screen_Workout_Result, UI_STR_BTN_AGAIN,

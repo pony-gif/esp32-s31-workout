@@ -165,8 +165,9 @@ static uint32_t s_frame_events;
 
 /* ---------------------------------------------------------------- helpers */
 
-/* 排版统一入口：全部文案为英文小写，使用工程原有 Lato ASCII 字库
- * （正文/强调 lv_font_montserrat_24、标题 lv_font_montserrat_32），不依赖任何 SquareLine 字库。 */
+/* 排版统一入口：文案为中文，统一用 SourceHanSansSC 16px CJK 字库
+ * （lv_font_source_han_sans_sc_16_cjk，sdkconfig 已启用）；数值控件显式用
+ * lv_font_montserrat_46/24/18/14 保持字号观感。不再依赖任何 SquareLine 字库。 */
 static void ui_workout_style_text(lv_obj_t *lab, const lv_font_t *font, uint32_t color)
 {
     lv_obj_set_style_text_font(lab, font, 0);
@@ -208,7 +209,8 @@ lv_obj_t *ui_workout_make_label(lv_obj_t *parent, const char *text,
     lv_label_set_text(lab, text);
     lv_obj_set_pos(lab, x, y);
     lv_obj_set_size(lab, w, h);
-    ui_workout_style_text(lab, &lv_font_montserrat_24, APP_CFG_UI_SKIN_TEXT);
+    /* 中文文案统一用 SourceHanSansSC 16px（sdkconfig 已启用）；数值控件另行设 Montserrat。 */
+    ui_workout_style_text(lab, &lv_font_source_han_sans_sc_16_cjk, APP_CFG_UI_SKIN_TEXT);
     return lab;
 }
 
@@ -216,7 +218,7 @@ lv_obj_t *ui_workout_make_title(lv_obj_t *parent, const char *text,
                                 int32_t x, int32_t y, int32_t w, int32_t h)
 {
     lv_obj_t *lab = ui_workout_make_label(parent, text, x, y, w, h);
-    lv_obj_set_style_text_font(lab, &lv_font_montserrat_32, 0);
+    lv_obj_set_style_text_font(lab, &lv_font_source_han_sans_sc_16_cjk, 0);
     return lab;
 }
 
@@ -242,7 +244,7 @@ lv_obj_t *ui_workout_make_button(lv_obj_t *parent, const char *text,
     lv_obj_t *lab = lv_label_create(btn);
     lv_label_set_text(lab, text);
     lv_obj_set_align(lab, LV_ALIGN_CENTER);
-    ui_workout_style_text(lab, &lv_font_montserrat_24, APP_CFG_UI_SKIN_TEXT);
+    ui_workout_style_text(lab, &lv_font_source_han_sans_sc_16_cjk, APP_CFG_UI_SKIN_TEXT);
     return btn;
 }
 
@@ -260,8 +262,8 @@ lv_obj_t *ui_workout_make_cta(lv_obj_t *parent, const char *text,
     lv_obj_set_style_bg_color(btn, lv_color_hex(APP_CFG_UI_SKIN_ACCENT_DARK), LV_STATE_PRESSED);
     lv_obj_t *lab = lv_obj_get_child(btn, 0);
     if (lab != NULL) {
-        /* 主 CTA 用加粗 24px，呼应咖啡机圆形 CTA 上的强调字。 */
-        lv_obj_set_style_text_font(lab, &lv_font_montserrat_24, 0);
+        /* 主 CTA 文字同样用 CJK 16px（中文“开始/再来一组”），颜色用深色保证对比。 */
+        lv_obj_set_style_text_font(lab, &lv_font_source_han_sans_sc_16_cjk, 0);
         lv_obj_set_style_text_color(lab, lv_color_hex(APP_CFG_UI_SKIN_HEADER), 0);
     }
     return btn;

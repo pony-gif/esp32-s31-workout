@@ -1,101 +1,100 @@
 /*
  * ui_strings.h —— UI 全部可见文案的唯一出处
  *
- * 文案统一为英文小写，使用工程原有的 Lato ASCII 字库
- * （LVGL 内置 lv_font_montserrat_24 / lv_font_montserrat_32），
- * 不需要任何 SquareLine 字库或中文字库。格式串里的 %u / %s 与调用点参数顺序保持一致。
+ * 2026-11-23：文案全部改为**中文**。工程原先只有 Montserrat ASCII 字库，中文会显示成方框；
+ * 现在启用 LVGL 自带的 SourceHanSansSC 16px CJK 字体（sdkconfig：
+ * CONFIG_LV_FONT_SOURCE_HAN_SANS_SC_16_CJK=y），中文标签统一用
+ * lv_font_source_han_sans_sc_16_cjk；数字/单位仍用 Montserrat（46/24/18/14）保证观感。
+ * 格式串（%u / %.1f）里的单位刻意保留 ASCII（s / cm / KB）——它们走 Montserrat 渲染。
  */
 #ifndef UI_STRINGS_H
 #define UI_STRINGS_H
 
 /* 页面 A · 动作选择 */
-#define UI_STR_SELECT_TITLE       "workout"
-#define UI_STR_SQUAT              "squat"
-#define UI_STR_PUSHUP             "pushup"
-#define UI_STR_PLANK              "plank"
-#define UI_STR_HEIGHT_LABEL       "height"
+#define UI_STR_SELECT_TITLE       "健身训练"
+#define UI_STR_SQUAT              "深蹲"
+#define UI_STR_PUSHUP             "俯卧撑"
+#define UI_STR_PLANK              "平板支撑"
+#define UI_STR_HEIGHT_LABEL       "身高"
 #define UI_STR_HEIGHT_DEC         "-"
 #define UI_STR_HEIGHT_INC         "+"
-#define UI_STR_CAMERA_HINT_1      "face camera, full body in frame"
-#define UI_STR_CAMERA_HINT_2      "camera at chest / hip height"
-#define UI_STR_CAMERA_HINT_3      "pushup: side 45 deg is ok"
-#define UI_STR_CAMERA_HINT_4      "low score? adjust your stance"
-#define UI_STR_BTN_START          "start"
-#define UI_STR_SELECTED_MARK      "selected"
+#define UI_STR_CAMERA_HINT_1      "正对镜头，全身入画"
+#define UI_STR_CAMERA_HINT_2      "镜头高度：胸口到腰部"
+#define UI_STR_CAMERA_HINT_3      "俯卧撑可侧向 45 度"
+#define UI_STR_CAMERA_HINT_4      "分数低？调整站姿后重试"
+#define UI_STR_BTN_START          "开始"
+#define UI_STR_SELECTED_MARK      "已选择"
 
 /* 页面 B · 训练中 */
-#define UI_STR_RUN_TITLE          "training"
-#define UI_STR_MODE_LABEL         "mode"
-#define UI_STR_PHASE_LABEL        "phase"
-#define UI_STR_REPS_LABEL         "reps"
-#define UI_STR_SCORE_LABEL        "score"
-#define UI_STR_SCORE_RANGE        "range"
-#define UI_STR_SCORE_ALIGN        "align"
-#define UI_STR_SCORE_STABLE       "stable"
-#define UI_STR_TIME_LABEL         "time"
-#define UI_STR_HOLD_LABEL         "hold"
-#define UI_STR_PASS_LABEL         "pass"
-#define UI_STR_STATUS_LABEL       "status"
-#define UI_STR_FPS_LABEL          "fps"
-#define UI_STR_PSRAM_LABEL        "psram"
-#define UI_STR_VOICE_LABEL        "voice"
-#define UI_STR_BTN_START          "start"
-/* 画布顶层提示与倒计时：当前字库仅 ASCII，故用英文显示 */
-#define UI_STR_TAP_TO_START       "click start to begin"
-#define UI_STR_BTN_PAUSE          "pause"
-#define UI_STR_BTN_END            "end"
-#define UI_STR_COUNTDOWN          "start in %u s"
-#define UI_STR_VOICE_MOCK         "wake: mock"
-/* 顶部系统状态单行标签：fps（采集/画面）、pose（骨架）、person */
-#define UI_STR_SYS_FPS            "fps"
-#define UI_STR_SYS_POSE           "pose"
-#define UI_STR_SYS_PERSON         "person"
-#define UI_STR_NO_ERROR           "ok"
-#define UI_STR_LOW_CONF           "low confidence"
+#define UI_STR_RUN_TITLE          "训练中"
+#define UI_STR_MODE_LABEL         "动作"
+#define UI_STR_PHASE_LABEL        "相位"
+#define UI_STR_REPS_LABEL         "次数"
+#define UI_STR_SCORE_LABEL        "得分"
+#define UI_STR_SCORE_RANGE        "幅度"
+#define UI_STR_SCORE_ALIGN        "对线"
+#define UI_STR_SCORE_STABLE       "稳定"
+#define UI_STR_TIME_LABEL         "时间"
+#define UI_STR_HOLD_LABEL         "保持"
+#define UI_STR_PASS_LABEL         "达标"
+#define UI_STR_STATUS_LABEL       "状态"
+#define UI_STR_FPS_LABEL          "帧率"
+#define UI_STR_PSRAM_LABEL        "内存"
+#define UI_STR_VOICE_LABEL        "语音"
+/* 画布顶层提示与倒计时 */
+#define UI_STR_TAP_TO_START       "点击开始"
+#define UI_STR_BTN_PAUSE          "暂停"
+#define UI_STR_BTN_END            "结束"
+#define UI_STR_COUNTDOWN          "%u 秒后开始"
+#define UI_STR_VOICE_MOCK         "语音：模拟"
+/* 顶部系统状态单行标签：帧率（画面）、骨架、置信度 */
+#define UI_STR_SYS_FPS            "帧率"
+#define UI_STR_SYS_POSE           "骨架"
+#define UI_STR_SYS_PERSON         "置信"
+#define UI_STR_NO_ERROR           "正常"
+#define UI_STR_LOW_CONF           "置信度低"
 
 /* 阶段文字（pose_phase_t 映射） */
-#define UI_STR_PHASE_READY        "ready"
-#define UI_STR_PHASE_DESCEND      "flex"
-#define UI_STR_PHASE_BOTTOM       "bottom"
-#define UI_STR_PHASE_ASCEND       "extend"
-#define UI_STR_PHASE_COMPLETE     "complete"
-#define UI_STR_PHASE_HOLD         "hold"
+#define UI_STR_PHASE_READY        "准备"
+#define UI_STR_PHASE_DESCEND      "下放"
+#define UI_STR_PHASE_BOTTOM       "底部"
+#define UI_STR_PHASE_ASCEND       "上起"
+#define UI_STR_PHASE_COMPLETE     "完成"
+#define UI_STR_PHASE_HOLD         "保持"
 
 /* 错误提示（pose_error_t 位掩码映射；顺序即优先级从高到低） */
-#define UI_STR_ERR_KEYPOINT_LOST  "keypoint lost"
-#define UI_STR_ERR_CAMERA_OFFSET  "camera offset"
-#define UI_STR_ERR_KNEE_VALGUS    "knee valgus"
-#define UI_STR_ERR_SAG            "hip sag"
-#define UI_STR_ERR_HIP_RAISE      "hip raised"
-#define UI_STR_ERR_TRUNK_LEAN     "trunk lean"
-#define UI_STR_ERR_RANGE_SHORT    "range short"
-#define UI_STR_ERR_ASYMMETRY      "asymmetry"
-#define UI_STR_ERR_ARM_ABDUCTION  "arm too wide"
+#define UI_STR_ERR_KEYPOINT_LOST  "关键点丢失"
+#define UI_STR_ERR_CAMERA_OFFSET  "机位偏移"
+#define UI_STR_ERR_KNEE_VALGUS    "膝内扣"
+#define UI_STR_ERR_SAG            "塌腰"
+#define UI_STR_ERR_HIP_RAISE      "撅臀"
+#define UI_STR_ERR_TRUNK_LEAN     "躯干前倾"
+#define UI_STR_ERR_RANGE_SHORT    "幅度不足"
+#define UI_STR_ERR_ASYMMETRY      "左右不对称"
+#define UI_STR_ERR_ARM_ABDUCTION  "手臂外展过大"
 
 /* 页面 C · 训练结果 */
-#define UI_STR_RESULT_TITLE       "result"
-#define UI_STR_RESULT_TOTAL       "total reps"
-#define UI_STR_RESULT_AVG         "avg score"
-#define UI_STR_RESULT_AVG_RANGE   "avg range"
-#define UI_STR_RESULT_AVG_ALIGN   "avg align"
-#define UI_STR_RESULT_AVG_STABLE  "avg stable"
-#define UI_STR_RESULT_ERRORS      "error counts"
-#define UI_STR_RESULT_PLANK_PASS  "plank pass"
-#define UI_STR_RESULT_PLANK_BEST  "best hold"
-#define UI_STR_BTN_AGAIN          "again"
-#define UI_STR_BTN_BACK           "back"
+#define UI_STR_RESULT_TITLE       "训练结果"
+#define UI_STR_RESULT_TOTAL       "总次数"
+#define UI_STR_RESULT_AVG         "平均分"
+#define UI_STR_RESULT_AVG_RANGE   "平均幅度"
+#define UI_STR_RESULT_AVG_ALIGN   "平均对线"
+#define UI_STR_RESULT_AVG_STABLE  "平均稳定"
+#define UI_STR_RESULT_ERRORS      "错误次数"
+#define UI_STR_RESULT_PLANK_PASS  "平板达标"
+#define UI_STR_RESULT_PLANK_BEST  "最长保持"
+#define UI_STR_BTN_AGAIN          "再来一组"
+#define UI_STR_BTN_BACK           "返回"
 
-/* 数字/单位格式串也集中在此；参数顺序由调用点决定，改动需同步核对 */
+/* 数字/单位格式串也集中在此；单位保留 ASCII（走 Montserrat） */
 #define UI_STR_FMT_INT            "%u"
 #define UI_STR_FMT_CM             "%u cm"
 #define UI_STR_FMT_SCORE          "%u"
 #define UI_STR_FMT_PAIR           "%s %u"
 #define UI_STR_FMT_TIME           "%u s"
 #define UI_STR_FMT_PERCENT        "%u%%"
-/* 训练页主卡：本次 rep 用时（成熟健身 App 的 tempo 指标）。
- * 注意：本工程的中文字库是"子集字库"，只有已在用的字（如"相位/次数/得分"）。
- * 新增中文（例如"节奏"）不在字库里会显示成方框，所以这里用 ASCII 标签。 */
-#define UI_STR_TEMPO_LABEL        "TEMPO"
+/* 训练页主卡：本次 rep 用时（成熟健身 App 的 tempo 指标） */
+#define UI_STR_TEMPO_LABEL        "节奏"
 #define UI_STR_FMT_MS             "%.1f s"
 #define UI_STR_FMT_KB             "%u kb"
 #define UI_STR_FMT_FPS            "%u fps"

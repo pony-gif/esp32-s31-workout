@@ -96,6 +96,8 @@ static lv_obj_t *add_grid_item(lv_obj_t *parent, const char *name, const char *i
     lv_obj_t *key = ui_workout_make_label(parent, name, key_x, y, key_w, 26);
     lv_obj_set_style_text_color(key, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     lv_obj_t *val = ui_workout_make_label(parent, init, val_x, y, val_w, 26);
+    /* 数值用 Montserrat 24px（CJK 字体只有 16px，数字会显得太小）。 */
+    lv_obj_set_style_text_font(val, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(val, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
     return val;
 }
@@ -275,13 +277,12 @@ void ui_Screen_Workout_Running_screen_init(void)
     lv_obj_set_style_text_color(ui_Running_Phase_Value,
                                 lv_color_hex(APP_CFG_UI_SKIN_OK), 0);
 
-    /* 标签用 ASCII（TEMPO），显式设 18px 与数值同高，避免继承 24px 中文行高把行挤满。 */
+    /* 标签是中文“节奏”，用默认 CJK 字库；数值仍用 Montserrat 18px。 */
     lv_obj_t *tk = ui_workout_make_label(ui_Screen_Workout_Running, UI_STR_TEMPO_LABEL,
-                                         660, 174, 52, 22);
-    lv_obj_set_style_text_font(tk, &lv_font_montserrat_18, 0);
+                                         664, 172, 40, 24);
     lv_obj_set_style_text_color(tk, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     ui_Running_Tempo_Value = ui_workout_make_label(ui_Screen_Workout_Running, "0.0 s",
-                                                   716, 168, 74, 32);
+                                                   706, 168, 84, 32);
     lv_obj_set_style_text_font(ui_Running_Tempo_Value, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(ui_Running_Tempo_Value,
                                 lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);

@@ -70,12 +70,12 @@ static void add_hint_row(lv_obj_t *parent, const char *text, int32_t y)
     lv_obj_set_style_text_color(lab, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
 }
 
-/* 动作卡片文字用 montserrat 24px，选中态由 ui_workout_refresh_select() 上色。 */
+/* 动作卡片文字用 CJK 16px（中文“深蹲/俯卧撑/平板支撑”），选中态由 ui_workout_refresh_select() 上色。 */
 static void enlarge_card_text(lv_obj_t *card)
 {
     lv_obj_t *lab = (card != NULL) ? lv_obj_get_child(card, 0) : NULL;
     if (lab != NULL) {
-        lv_obj_set_style_text_font(lab, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_font(lab, &lv_font_source_han_sans_sc_16_cjk, 0);
     }
 }
 
@@ -119,6 +119,10 @@ void ui_Screen_Workout_Select_screen_init(void)
                                                       60, 290, 60, 46, on_height_dec);
     ui_Select_Height_Value = ui_workout_make_label(ui_Screen_Workout_Select, UI_STR_FMT_CM,
                                                    130, 290, 150, 46);
+    /* 数值用 Montserrat 24px（CJK 字体固定 16px，数字会偏小）。 */
+    if (ui_Select_Height_Value != NULL) {
+        lv_obj_set_style_text_font(ui_Select_Height_Value, &lv_font_montserrat_24, 0);
+    }
     ui_Select_Btn_Height_Inc = ui_workout_make_button(ui_Screen_Workout_Select, UI_STR_HEIGHT_INC,
                                                       290, 290, 60, 46, on_height_inc);
 
