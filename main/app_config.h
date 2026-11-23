@@ -305,29 +305,33 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #define APP_CFG_EVAL_DIR_MIN_DEG           (2.0f)  /* [已废弃] 帧率相关；方向判定改用 APP_CFG_EVAL_DIR_MIN_DEG_PER_S（deg/s） */
 #define APP_CFG_EVAL_STAND_HIP_NORM_MAX    (2.60f) /* 单位: 无量纲；[需用验证集标定] 站立姿态髋点归一化高度上限 */
 
-/* 深蹲（正面机位） */
+/* 深蹲（正面机位）。
+ * 2026-11-23 放宽：2D 单目 + QVGA 下几何量本身有 10~20% 误差，原阈值只有"标准示范
+ * 动作"才不触发，导致用户一动就被扣分。这里只保留"明显错误"才报警。 */
 #define APP_CFG_EVAL_SQUAT_READY_TRUNK_MAX_DEG  (15.0f) /* [仅评分/提示用] 已不再作为相位迁移门槛 */
-#define APP_CFG_EVAL_SQUAT_VALGUS_RATIO         (0.18f) /* 膝偏移 / 髋宽 上限 */
-#define APP_CFG_EVAL_SQUAT_RANGE_SHORT_MIN_DEG  (110.0f)/* BOTTOM 最小膝角 > 此值判幅度不足 */
-#define APP_CFG_EVAL_SQUAT_TRUNK_LEAN_MAX_DEG   (45.0f) /* 躯干过度前倾 */
-#define APP_CFG_EVAL_SQUAT_ASYMMETRY_MAX_DEG    (15.0f) /* 左右膝角差 */
+#define APP_CFG_EVAL_SQUAT_VALGUS_RATIO         (0.28f) /* 膝偏移 / 髋宽 上限（原 0.18 太敏感） */
+#define APP_CFG_EVAL_SQUAT_RANGE_SHORT_MIN_DEG  (115.0f)/* BOTTOM 最小膝角 > 此值判幅度不足 */
+#define APP_CFG_EVAL_SQUAT_TRUNK_LEAN_MAX_DEG   (55.0f) /* 躯干过度前倾（原 45） */
+#define APP_CFG_EVAL_SQUAT_ASYMMETRY_MAX_DEG    (25.0f) /* 左右膝角差（原 15） */
 /* 俯卧撑（正面或侧向 45 度） */
-#define APP_CFG_EVAL_PUSHUP_COLLINEAR_MAX_DEG   (12.0f) /* 躯干共线偏差角上限 */
-#define APP_CFG_EVAL_PUSHUP_RANGE_SHORT_MIN_DEG (110.0f)/* BOTTOM 最小肘角 > 此值判下放不足 */
-#define APP_CFG_EVAL_PUSHUP_ARM_ABD_MAX_DEG     (70.0f) /* 肩肘连线与躯干夹角上限 */
-#define APP_CFG_EVAL_PUSHUP_ASYMMETRY_MAX_DEG   (15.0f) /* 左右肘角差 */
+#define APP_CFG_EVAL_PUSHUP_COLLINEAR_MAX_DEG   (20.0f) /* 躯干共线偏差角上限（原 12） */
+#define APP_CFG_EVAL_PUSHUP_RANGE_SHORT_MIN_DEG (115.0f)/* BOTTOM 最小肘角 > 此值判下放不足 */
+#define APP_CFG_EVAL_PUSHUP_ARM_ABD_MAX_DEG     (85.0f) /* 肩肘连线与躯干夹角上限（原 70） */
+#define APP_CFG_EVAL_PUSHUP_ASYMMETRY_MAX_DEG   (25.0f) /* 左右肘角差（原 15） */
 /* 平板支撑（侧面优先，静态） */
-#define APP_CFG_EVAL_PLANK_COLLINEAR_OK_MAX_DEG (10.0f) /* 合格帧的共线偏差角上限 */
-#define APP_CFG_EVAL_PLANK_HIP_OFFSET_MAX_NORM  (0.12f) /* 髋点相对肩踝连线的归一化偏移上限 */
-#define APP_CFG_EVAL_PLANK_NOSE_OFFSET_MAX_NORM (0.35f) /* 低头：nose 相对肩中点偏移 / 躯干长上限 */
+#define APP_CFG_EVAL_PLANK_COLLINEAR_OK_MAX_DEG (12.0f) /* 合格帧的共线偏差角上限（原 10） */
+#define APP_CFG_EVAL_PLANK_HIP_OFFSET_MAX_NORM  (0.18f) /* 髋点归一化偏移上限（原 0.12） */
+#define APP_CFG_EVAL_PLANK_NOSE_OFFSET_MAX_NORM (0.45f) /* 低头判定上限（原 0.35） */
 
-/* 评分分项权重（扣分表在 pose_rules.h 中引用这些宏） */
+/* 评分分项权重（扣分表在 pose_rules.h 中引用这些宏）。
+ * 2026-11-23：扣分减半 —— 原来是"命中一次就扣 25 分"，一次小幅膝内扣就把 100 分打到 75，
+ * 用户感知过于严苛。现在主错误 12 分、次错误 6 分、丢点 10 分。 */
 #define APP_CFG_EVAL_W_RANGE           (40u)  /* 幅度满分 */
 #define APP_CFG_EVAL_W_ALIGNMENT       (30u)  /* 对线满分 */
 #define APP_CFG_EVAL_W_STABILITY       (30u)  /* 稳定满分 */
-#define APP_CFG_EVAL_PENALTY_MAJOR     (25u)  /* 单位: 分；主错误单次扣分 */
-#define APP_CFG_EVAL_PENALTY_MINOR     (12u)  /* 单位: 分；次错误单次扣分 */
-#define APP_CFG_EVAL_PENALTY_KP_LOST   (30u)  /* 单位: 分；关键点丢失扣分 */
+#define APP_CFG_EVAL_PENALTY_MAJOR     (12u)  /* 单位: 分；主错误单次扣分（原 25） */
+#define APP_CFG_EVAL_PENALTY_MINOR     (6u)   /* 单位: 分；次错误单次扣分（原 12） */
+#define APP_CFG_EVAL_PENALTY_KP_LOST   (10u)  /* 单位: 分；关键点丢失扣分（原 30） */
 
 /* ==========================================================================
  * 十一、ESP-DL 模型与资源日志

@@ -8,6 +8,33 @@
 #include "app_config.h"
 #include "pose_rules.h"
 
+/* 结算一次完整 rep 的分数：只统计「本次 rep 内（DESCEND/BOTTOM/ASCEND）」的错误。
+ * 训练刚开始的空帧、抬手臂等无关动作都不会进入评分 —— 用户提出的"一启动训练就扣分"
+ * 就是原实现把每帧错误直接累进历史 mask 造成的。
+ * 训练页分数 = 已结算 rep 的平均分；last_* 是最近一次 rep 的分（更直观）。 */
+static void pf_settle_rep(pose_fsm_t *s)
+{
+    uint8_t sc[3] = { 100u, 100u, 100u };
+    uint8_t overall = 100u;
+    const uint8_t weakest = pose_rules_score(s->rep_error_mask, sc, &overall);
+    s->last_overall = overall;
+    s->last_range = sc[SCORE_ITEM_RANGE];
+    s->last_alignment = sc[SCORE_ITEM_ALIGNMENT];
+    s->last_stability = sc[SCORE_ITEM_STABILITY];
+    s->sum_overall += overall;
+    s->sum_range += sc[SCORE_ITEM_RANGE];
+    s->sum_alignment += sc[SCORE_ITEM_ALIGNMENT];
+    s->sum_stability += sc[SCORE_ITEM_STABILITY];
+    s->scored_reps++;
+    s->score_overall = (uint8_t)(s->sum_overall / s->scored_reps);
+    s->scores[SCORE_ITEM_RANGE] = (uint8_t)(s->sum_range / s->scored_reps);
+    s->scores[SCORE_ITEM_ALIGNMENT] = (uint8_t)(s->sum_alignment / s->scored_reps);
+    s->scores[SCORE_ITEM_STABILITY] = (uint8_t)(s->sum_stability / s->scored_reps);
+    s->weakest_item = weakest;
+    s->rep_error_mask = 0u;
+    s->rep_scored_frames = 0u;
+}
+
 uint32_t pose_fsm_min_ms(int32_t phase)
 {
     switch (phase) {
@@ -49,6 +76,10 @@ uint8_t pose_fsm_transition(pose_fsm_t *s, int32_t next)
         if (s->rep_start_ms != 0u && s->now_ms > s->rep_start_ms) {
             s->rep_ms = s->now_ms - s->rep_start_ms;
         }
+        /* 只有完整走完一次才结算分数（PLANK 无 rep，按帧评分）。 */
+        if (s->mode != WORKOUT_PLANK) {
+            pf_settle_rep(s);
+        }
     }
     if (next == POSE_PHASE_READY) {
         s->bottom_seen = 0u;
@@ -87,6 +118,14 @@ void pose_fsm_accumulate(pose_fsm_t *s, pose_error_t e, const pose_features_t *f
                 s->err_frames[i] >= APP_CFG_EVAL_ERR_CONFIRM_FRAMES) {
                 s->error_mask |= bit;
                 s->warn_mask |= bit;
+                /* 只把「动作过程中」的错误算进本次 rep 的分：
+                 * 站立/完成态的判定噪声、训练开始前的空帧都不计分。 */
+                if (s->mode != WORKOUT_PLANK &&
+                    (s->phase == POSE_PHASE_DESCEND_OR_FLEX ||
+                     s->phase == POSE_PHASE_BOTTOM ||
+                     s->phase == POSE_PHASE_ASCEND_OR_EXTEND)) {
+                    s->rep_error_mask |= bit;
+                }
             }
         } else {
             s->err_since_ms[i] = 0u;
@@ -94,7 +133,11 @@ void pose_fsm_accumulate(pose_fsm_t *s, pose_error_t e, const pose_features_t *f
             s->warn_mask &= ~bit;
         }
     }
-    s->weakest_item = pose_rules_score(s->error_mask, s->scores, &s->score_overall);
+    /* 平板支撑是静态动作、没有 rep，按历史错误实时算分；
+     * 深蹲/俯卧撑的分数在 pf_settle_rep() 里按 rep 结算，这里不再改分。 */
+    if (s->mode == WORKOUT_PLANK) {
+        s->weakest_item = pose_rules_score(s->error_mask, s->scores, &s->score_overall);
+    }
 }
 
 /* 方向判定改成速度门限（deg/s），与帧率无关。 */
@@ -128,6 +171,11 @@ void pose_fsm_init(pose_fsm_t *s, int32_t mode)
     s->scores[SCORE_ITEM_ALIGNMENT] = 100u;
     s->scores[SCORE_ITEM_STABILITY] = 100u;
     s->score_overall = 100u;
+    /* 还没有做过完整动作：最近一次 rep 的分先按满分显示（UI 不会一进页就 0 分）。 */
+    s->last_overall = 100u;
+    s->last_range = 100u;
+    s->last_alignment = 100u;
+    s->last_stability = 100u;
 }
 
 void pose_fsm_step(pose_fsm_t *s, const pose_features_t *feat, const pose_frame_t *frame)
@@ -203,4 +251,23 @@ void pose_fsm_fill_result(const pose_fsm_t *s, eval_result_t *out)
     out->weakest_item = s->weakest_item;
     out->counted = s->counted;
     out->low_confidence = s->low_confidence;
+    /* 最近一次 rep 的分（训练页显示这个）；还没有完整动作时给 100。 */
+    if (s->mode == WORKOUT_PLANK) {
+        /* 静态动作没有 rep：训练页直接显示当前按帧计算的分。 */
+        out->last_score_overall = s->score_overall;
+        out->last_score_range = s->scores[SCORE_ITEM_RANGE];
+        out->last_score_alignment = s->scores[SCORE_ITEM_ALIGNMENT];
+        out->last_score_stability = s->scores[SCORE_ITEM_STABILITY];
+    } else if (s->scored_reps > 0u) {
+        out->last_score_overall = s->last_overall;
+        out->last_score_range = s->last_range;
+        out->last_score_alignment = s->last_alignment;
+        out->last_score_stability = s->last_stability;
+    } else {
+        out->last_score_overall = 100u;
+        out->last_score_range = 100u;
+        out->last_score_alignment = 100u;
+        out->last_score_stability = 100u;
+    }
+    out->scored_reps = (uint8_t)((s->scored_reps > 255u) ? 255u : s->scored_reps);
 }

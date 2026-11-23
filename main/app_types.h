@@ -147,6 +147,12 @@ typedef struct {
     uint8_t      weakest_item;     /* score_item_t，最低分项 */
     uint8_t      counted;          /* 本次是否已完成一次计数：0/1 */
     uint8_t      low_confidence;   /* 置信度不足标记：0/1 */
+    /* ---- 按 rep 结算的分数：训练页显示「最近一次动作」的质量 ---- */
+    uint8_t      last_score_overall;   /* 最近一次 rep 综合分（无 rep 时为 100） */
+    uint8_t      last_score_range;     /* 最近一次 rep 幅度分 */
+    uint8_t      last_score_alignment; /* 最近一次 rep 对线分 */
+    uint8_t      last_score_stability; /* 最近一次 rep 稳定分 */
+    uint8_t      scored_reps;          /* 已结算 rep 数；0 表示还没做过完整动作 */
     uint8_t      reserved8[1];     /* 显式填充，把下面的 uint32 对齐到 4 字节 */
     uint32_t     rep_ms;           /* 本次 rep 用时（下放+上起），ms；无 rep 时为 0 */
     uint32_t     bottom_ms;        /* 本次 BOTTOM 停留时长，ms */

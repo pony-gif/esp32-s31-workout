@@ -765,21 +765,22 @@ void ui_workout_render_eval(const eval_result_t *r)
         s_state.rep_count = r->rep_count;
         ui_update_label_if_changed(ui_Running_Reps_Value, UI_STR_FMT_INT, r->rep_count);
     }
-    if (r->score_overall != s_state.score_overall) {
-        s_state.score_overall = r->score_overall;
-        ui_update_label_if_changed(ui_Running_Score_Value, UI_STR_FMT_SCORE, r->score_overall);
+    /* 训练页显示「最近一次 rep」的分数（更直观）；结果页仍用平均分（ui_accumulate_result）。 */
+    if (r->last_score_overall != s_state.score_overall) {
+        s_state.score_overall = r->last_score_overall;
+        ui_update_label_if_changed(ui_Running_Score_Value, UI_STR_FMT_SCORE, r->last_score_overall);
     }
-    if (r->score_range != s_state.score_range) {
-        s_state.score_range = r->score_range;
-        ui_update_label_if_changed(ui_Running_Score_Range, UI_STR_FMT_SCORE, r->score_range);
+    if (r->last_score_range != s_state.score_range) {
+        s_state.score_range = r->last_score_range;
+        ui_update_label_if_changed(ui_Running_Score_Range, UI_STR_FMT_SCORE, r->last_score_range);
     }
-    if (r->score_alignment != s_state.score_alignment) {
-        s_state.score_alignment = r->score_alignment;
-        ui_update_label_if_changed(ui_Running_Score_Align, UI_STR_FMT_SCORE, r->score_alignment);
+    if (r->last_score_alignment != s_state.score_alignment) {
+        s_state.score_alignment = r->last_score_alignment;
+        ui_update_label_if_changed(ui_Running_Score_Align, UI_STR_FMT_SCORE, r->last_score_alignment);
     }
-    if (r->score_stability != s_state.score_stability) {
-        s_state.score_stability = r->score_stability;
-        ui_update_label_if_changed(ui_Running_Score_Stable, UI_STR_FMT_SCORE, r->score_stability);
+    if (r->last_score_stability != s_state.score_stability) {
+        s_state.score_stability = r->last_score_stability;
+        ui_update_label_if_changed(ui_Running_Score_Stable, UI_STR_FMT_SCORE, r->last_score_stability);
     }
     if (r->hold_ms != s_state.hold_ms) {
         s_state.hold_ms = r->hold_ms;
@@ -1045,6 +1046,9 @@ static void handle_command(sys_event_t evt, int32_t value)
     case EVT_MODE_CHANGED:
         s_mode = value;
         ui_workout_refresh_select();
+        /* 立刻按新模式重建评估管线：否则会出现"选了俯卧撑/平板，FSM 还在跑深蹲"
+         * （尤其触摸点不动、只能靠按键或自动流程切模式时）。 */
+        ui_reset_eval();
         break;
     case EVT_CMD_START:
     case EVT_CMD_REPEAT_DEMO:
@@ -1205,8 +1209,9 @@ static void ui_log_refresh_stats(uint32_t now_ms)
     const uint32_t frames_win = s_video_frame_count - s_log_prev_frames;
     s_log_prev_frames = s_video_frame_count;
     const uint32_t fps_x10 = (frames_win * 10u) / win_s;
-    ESP_LOGI(TAG, "[pose] model=%u hit=%u miss=%u box=%u.%02u kp=%u infer=%ums(pre=%u net=%u post=%u) "
+    ESP_LOGI(TAG, "[pose] mode=%d reps=%u model=%u hit=%u miss=%u box=%u.%02u kp=%u infer=%ums(pre=%u net=%u post=%u) "
                   "fps=%u.%u draw=%u ppa=%u sw=%u video=%u/%u evt=%u",
+             (int)s_mode, (unsigned)s_state.rep_count,
              (unsigned)s_model_ready,
              (unsigned)s_model_ok_cnt, (unsigned)s_model_none_cnt,
              (unsigned)score_i, (unsigned)score_f,
@@ -1216,6 +1221,12 @@ static void ui_log_refresh_stats(uint32_t now_ms)
              (unsigned)s_render_win, (unsigned)s_video_ppa_cnt, (unsigned)s_video_sw_cnt,
              (unsigned)s_video_ok, (unsigned)s_video_fail,
              (unsigned)s_frame_events);
+    /* 正常 net ≈ 270 ms（3~4 fps）。持续 >1 s 说明权重访问路径变慢
+     * （PSRAM 降频 / cache 失效），此时画面正常但骨架几乎不更新、无法计数。 */
+    if (s_last_net_ms > 1000u) {
+        ESP_LOGW(TAG, "[pose] WARN net=%ums 异常（正常约 270ms）：疑似 PSRAM 降频或 cache 失效，"
+                      "骨架会退化到 <1fps，先断电重启再训练", (unsigned)s_last_net_ms);
+    }
     s_video_ok = 0u;
     s_video_fail = 0u;
     s_frame_events = 0u;

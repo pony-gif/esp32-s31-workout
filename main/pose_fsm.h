@@ -46,8 +46,20 @@ typedef struct {
     uint32_t bottom_ms;          /* 本次 BOTTOM 累计停留（ms） */
     uint8_t  stale;              /* 本帧是否为掉帧（间隔超过上限） */
     uint32_t now_ms;             /* 当前帧时间戳（accumulate 用它算持续时间） */
-    pose_error_t error_mask;     /* 历史累计（评分用） */
+    pose_error_t error_mask;     /* 历史累计（结果页统计用） */
     pose_error_t warn_mask;      /* 当前已确认、需要提示的错误（UI 用） */
+    /* ---- 按 rep 结算的评分：只有完整走完「下放→底部→上起」才结算一次 ---- */
+    pose_error_t rep_error_mask; /* 本次 rep 内（DESCEND/BOTTOM/ASCEND）出现的错误 */
+    uint32_t rep_scored_frames;  /* 本次 rep 内参与评估的帧数 */
+    uint32_t scored_reps;        /* 已结算 rep 数 */
+    uint32_t sum_overall;        /* 已结算 rep 的分数累计（求平均用） */
+    uint32_t sum_range;
+    uint32_t sum_alignment;
+    uint32_t sum_stability;
+    uint8_t  last_overall;       /* 最近一次 rep 的分项分 */
+    uint8_t  last_range;
+    uint8_t  last_alignment;
+    uint8_t  last_stability;
     uint8_t  scores[3];
     uint8_t  score_overall;
     uint8_t  weakest_item;
