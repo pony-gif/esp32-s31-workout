@@ -1224,10 +1224,12 @@ static void ui_log_refresh_stats(uint32_t now_ms)
              (unsigned)s_video_ok, (unsigned)s_video_fail,
              (unsigned)s_frame_events);
     /* 正常 net ≈ 270 ms（3~4 fps）。持续 >1 s 说明权重访问路径变慢
-     * （PSRAM 降频 / cache 失效），此时画面正常但骨架几乎不更新、无法计数。 */
+     * （PSRAM 降频 / cache 失效），此时画面正常但骨架几乎不更新、无法计数。
+     * 注意：日志必须保持 ASCII —— 串口终端按 GBK 解码，中文会显示成 ?????。 */
     if (s_last_net_ms > 1000u) {
-        ESP_LOGW(TAG, "[pose] WARN net=%ums 异常（正常约 270ms）：疑似 PSRAM 降频或 cache 失效，"
-                      "骨架会退化到 <1fps，先断电重启再训练", (unsigned)s_last_net_ms);
+        ESP_LOGW(TAG, "[pose] WARN net=%ums is abnormal (normal ~270ms): "
+                      "PSRAM/cache degraded, skeleton <1fps; power-cycle before training",
+                 (unsigned)s_last_net_ms);
     }
     s_video_ok = 0u;
     s_video_fail = 0u;
