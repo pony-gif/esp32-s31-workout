@@ -292,6 +292,19 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #ifndef APP_CFG_EVAL_JUMP_ENABLED
 #define APP_CFG_EVAL_JUMP_ENABLED        (1u)      /* 步骤 3：限幅滤波 */
 #endif
+/* 连续丢检多少帧后彻底隐藏骨架。3~4 fps 下 2 帧 ≈ 0.5~0.7 s：
+ * 单帧漏检时骨架保持原样（不再"闪一下消失"），连续丢检超过它才清空
+ * （避免真的没人时骨架永久卡在屏幕上不动）。 */
+#define APP_CFG_POSE_HOLD_FRAMES     (2u)
+
+#ifndef APP_CFG_EVAL_EMA_ENABLED
+/* 一阶指数移动平均（EMA）：3~4 fps 下 5 帧窗口平均会带来 1.2~1.7 s 延迟，
+ * 骨架看着"慢半拍"；EMA 的延迟约 1 帧（0.3 s），既压得住 YOLO ±10 px 的抖动，
+ * 又不会让动作拖影。alpha 越大越跟手、越小越平滑（0.4 很滑 / 0.8 很跟手）。 */
+#define APP_CFG_EVAL_EMA_ENABLED         (1u)      /* 步骤 4'：EMA 平滑（默认开） */
+#endif
+#define APP_CFG_FILTER_EMA_ALPHA         (0.60f)   /* 单位: 无量纲；EMA 新值权重 */
+
 #ifndef APP_CFG_EVAL_SMOOTH_ENABLED
 /* 3~4 fps 实测下窗口 5 帧 = 1.2~1.7 s 延迟：骨架已经蹲到底，角度还停在半路，
  * 且均值永远抹掉真实极值（看不清蹲得多深）。默认关闭，抖动交给限幅 + 肢长约束。

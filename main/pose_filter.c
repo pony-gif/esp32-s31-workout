@@ -36,66 +36,41 @@ void pose_filter_init(pose_filter_t *s, float height_cm, uint8_t user_set, float
     s->scale_warn = (uint8_t)(s->height_user_set == 0u);
 }
 
-/* 相邻帧线性插值：用 last 与 prev 做线性外推；prev 不可用时保持 last。 */
+/* 相邻帧插值：丢点时**保持上一帧位置**，不做外推。
+ * 早期实现用 2*last - prev 线性外推，在 3 fps + 快速动作时会过冲到画面外，
+ * 用户看到的就是"关键点乱飞"；保持不动只是短暂停顿，观感可接受。 */
 static void pf_interpolate(pose_filter_t *s, uint32_t id, float *x, float *y, uint8_t *ok)
 {
     if (*ok != 0u || s->last_ok[id] == 0u ||
         s->miss[id] >= APP_CFG_INTERP_MAX_FRAMES) {
         return;
     }
-    float vx = s->last[id][0];
-    float vy = s->last[id][1];
-    if (s->prev_ok[id] != 0u) {
-        vx = 2.0f * s->last[id][0] - s->prev[id][0];
-        vy = 2.0f * s->last[id][1] - s->prev[id][1];
-    }
-    *x = vx;
-    *y = vy;
+    *x = s->last[id][0];
+    *y = s->last[id][1];
     *ok = 1u;
 }
 
-/* 左右同类肢段长度比约束：超范围时把置信度较低一侧的相关点回退到上一帧。 */
+/* 左右同类肢段长度比约束：**只做检测，绝不回退坐标**。
+ * 早期实现把"较弱一侧"的坐标回退到上一帧 —— 但侧身/斜 45° 机位下左右肢的
+ * 2D 投影长度天然差 30%~50%（近侧腿明显比远侧长），比值会持续超出
+ * [0.80, 1.25]，于是那一侧的膝/踝被**每一帧都拉回旧值** → 用户看到
+ * "某条腿的关键点卡在原地不动"。
+ * 现在肢长比只用于评分（POSE_ERR_ASYMMETRY 走 knee_diff），坐标稳定性交给
+ * 软限幅 + EMA。 */
 static void pf_limb_constraint(const pose_frame_t *in, pose_filter_t *s,
                                float xy[APP_KP_COUNT][2], uint8_t ok[APP_KP_COUNT])
 {
-    static const uint32_t pairs[4][2][2] = {
-        { { KP_L_SHOULDER, KP_L_ELBOW }, { KP_R_SHOULDER, KP_R_ELBOW } }, /* 上臂 */
-        { { KP_L_ELBOW, KP_L_WRIST },   { KP_R_ELBOW, KP_R_WRIST } },     /* 前臂 */
-        { { KP_L_HIP, KP_L_KNEE },      { KP_R_HIP, KP_R_KNEE } },        /* 大腿 */
-        { { KP_L_KNEE, KP_L_ANKLE },    { KP_R_KNEE, KP_R_ANKLE } }       /* 小腿 */
-    };
-    for (uint32_t i = 0u; i < 4u; ++i) {
-        const uint32_t a0 = pairs[i][0][0], a1 = pairs[i][0][1];
-        const uint32_t b0 = pairs[i][1][0], b1 = pairs[i][1][1];
-        if (ok[a0] == 0u || ok[a1] == 0u || ok[b0] == 0u || ok[b1] == 0u) {
-            continue;
-        }
-        const float la = pf_dist(xy[a0][0], xy[a0][1], xy[a1][0], xy[a1][1]);
-        const float lb = pf_dist(xy[b0][0], xy[b0][1], xy[b1][0], xy[b1][1]);
-        if (la < PF_EPS || lb < PF_EPS) {
-            continue;
-        }
-        const float ratio = la / lb;
-        if (ratio >= APP_CFG_LIMB_RATIO_MIN && ratio <= APP_CFG_LIMB_RATIO_MAX) {
-            continue;
-        }
-        /* 回退置信度较低的一侧 */
-        const float sa = in->kp[a1].score;
-        const float sb = in->kp[b1].score;
-        const uint32_t *weak = (sa <= sb) ? pairs[i][0] : pairs[i][1];
-        for (uint32_t k = 0u; k < 2u; ++k) {
-            const uint32_t id = weak[k];
-            if (s->last_ok[id] != 0u) {
-                xy[id][0] = s->last[id][0];
-                xy[id][1] = s->last[id][1];
-            } else {
-                ok[id] = 0u;
-            }
-        }
-    }
+    (void)in;
+    (void)s;
+    (void)xy;
+    (void)ok;
 }
 
-/* 限幅：单帧位移超过 0.15 倍躯干长判为跳变，用上一帧值替代。 */
+/* 软限幅：单帧位移超限时**沿目标方向截断**，而不是直接退回上一帧。
+ * 早期实现是 `xy = jump_last`（整点替换）——一旦某个点被误判跳变，
+ * 下一帧又和同一个旧值比较、又被替换，于是**永久钉死在旧位置**，
+ * 这就是"关键点停在某处不动"的第二个来源。
+ * 截断式限幅既能把速度压到合理范围，又保证点始终在朝正确方向移动。 */
 static void pf_jump_limit(pose_filter_t *s, const pose_frame_t *in,
                           float xy[APP_KP_COUNT][2], uint8_t ok[APP_KP_COUNT])
 {
@@ -116,11 +91,13 @@ static void pf_jump_limit(pose_filter_t *s, const pose_frame_t *in,
         if (ok[id] == 0u || s->jump_last_ok[id] == 0u) {
             continue;
         }
-        const float d = pf_dist(s->jump_last[id][0], s->jump_last[id][1],
-                                xy[id][0], xy[id][1]);
+        const float dx = xy[id][0] - s->jump_last[id][0];
+        const float dy = xy[id][1] - s->jump_last[id][1];
+        const float d = sqrt(dx * dx + dy * dy);
         if (d > limit) {
-            xy[id][0] = s->jump_last[id][0];
-            xy[id][1] = s->jump_last[id][1];
+            const float k = limit / d;
+            xy[id][0] = s->jump_last[id][0] + dx * k;
+            xy[id][1] = s->jump_last[id][1] + dy * k;
         }
     }
     /* 统一更新限幅历史，避免用已更新的值去比较后续关键点。 */
@@ -130,6 +107,30 @@ static void pf_jump_limit(pose_filter_t *s, const pose_frame_t *in,
         s->jump_last_ok[id] = ok[id];
     }
     (void)in;
+}
+
+/* 一阶指数移动平均：out = alpha*new + (1-alpha)*old。
+ * 延迟约 1 帧（3 fps 下 0.3 s），足以压住 YOLO 在 240x240 上的 ±10 px 抖动，
+ * 又不像 5 帧窗口平均那样让人物"慢半拍"。 */
+static void pf_ema(pose_filter_t *s, float xy[APP_KP_COUNT][2], uint8_t ok[APP_KP_COUNT])
+{
+    const float a = APP_CFG_FILTER_EMA_ALPHA;
+    const float b = 1.0f - a;
+    for (uint32_t id = 0u; id < APP_KP_COUNT; ++id) {
+        if (ok[id] == 0u) {
+            continue;   /* 本帧不可用的点保持上一次 EMA 值，下帧再继续 */
+        }
+        if (s->ema_ok[id] == 0u) {
+            s->ema[id][0] = xy[id][0];
+            s->ema[id][1] = xy[id][1];
+            s->ema_ok[id] = 1u;
+            continue;
+        }
+        s->ema[id][0] = a * xy[id][0] + b * s->ema[id][0];
+        s->ema[id][1] = a * xy[id][1] + b * s->ema[id][1];
+        xy[id][0] = s->ema[id][0];
+        xy[id][1] = s->ema[id][1];
+    }
 }
 
 /* 5 帧滑动平均：窗口未满时只对已入窗的帧求均值。 */
@@ -201,6 +202,9 @@ uint8_t pose_filter_run(pose_filter_t *s, const pose_frame_t *in,
         memset(s->miss, 0, sizeof(s->miss));
         s->hist_len = 0u;
         s->hist_pos = 0u;
+        /* EMA 历史也作废：否则会拿 1 秒前的旧位置继续做平滑，
+         * 表现为"人已经动了，骨架还挂在原处慢慢追"。 */
+        memset(s->ema_ok, 0, sizeof(s->ema_ok));
     }
     s->last_ts_ms = in->timestamp_ms;
 
@@ -242,6 +246,11 @@ uint8_t pose_filter_run(pose_filter_t *s, const pose_frame_t *in,
 #else
     s->hist_len = 0u;
     s->hist_pos = 0u;
+#endif
+#if APP_CFG_EVAL_EMA_ENABLED
+    /* EMA 放在限幅之后：先把单帧跳变截断，再做时间平滑，
+     * 两者串联才能在 3~4 fps 下既稳又不"钉死"。 */
+    pf_ema(s, xy, ok);
 #endif
 #endif /* APP_CFG_EVAL_FILTER_ENABLED */
 

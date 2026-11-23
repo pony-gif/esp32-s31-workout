@@ -41,6 +41,11 @@ typedef struct {
     uint32_t hist_len;
     uint32_t hist_pos;
 
+    /* EMA 平滑状态（一阶指数移动平均）。只在 ok 的点上更新，
+     * 未通过置信度的点沿用上一次的值，避免抖动/闪烁。 */
+    float    ema[APP_KP_COUNT][2];
+    uint8_t  ema_ok[APP_KP_COUNT];
+
     float    scale_px_per_cm;
     uint8_t  scale_fixed;                /* 标定成功后固定，不再随帧变化 */
     uint8_t  scale_warn;                 /* 标定失败 / 用户未输入身高：由上层打印告警 */

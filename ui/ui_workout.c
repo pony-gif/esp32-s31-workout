@@ -63,6 +63,8 @@ static pose_eval_t s_eval;
 static uint8_t s_height_user_set;
 static uint8_t s_scale_warn_logged;
 static uint8_t s_source_logged;
+/* 连续丢检帧数：单帧漏检时保持骨架，超过 APP_CFG_POSE_HOLD_FRAMES 才隐藏。 */
+static uint16_t s_pose_hold;
 
 /* 视频帧三缓冲 + 采集/推理/渲染三方解耦：
  *   - 采集任务（15 fps）只写 s_grab_idx 指向的槽，写完后发布 s_display_idx；
@@ -85,7 +87,7 @@ static uint32_t s_video_ppa_cnt;            /* 诊断：PPA 路径命中帧数 *
 static uint32_t s_video_sw_cnt;             /* 诊断：软件回退帧数 */
 
 static pose_frame_t s_last_frame;
-static uint8_t s_has_frame;
+static volatile uint8_t s_has_frame;   /* 生产者（无人时）会清 0，让 UI 别画旧骨架 */
 static uint8_t s_video_logged;
 static volatile uint32_t s_video_frame_count;  /* 采集成功帧数（单调递增，渲染签名用） */
 /* 画布内容签名：帧计数 + 骨架更新序号 + 骨架有无。三者都没变时画布内容必然不变，
@@ -1551,21 +1553,47 @@ static void ui_pose_source_task(void *arg)
             s_last_valid_kp = 0u;
         }
 
-        /* 状态变化时打一条，不刷屏；明确报告模型是否 ready。 */
-        const uint8_t src_state = (uint8_t)(use_model != 0u ? 2u : 1u);
+        /* 状态变化时打一条，不刷屏；三种状态分别说明，避免把"本帧没检测到人"
+         * 误读成"正在用 mock 假骨架"。 */
+        const uint8_t src_state = (use_model != 0u) ? 2u
+                                : (s_model_ready != 0u) ? 1u : 0u;
         if (s_source_logged != src_state) {
             s_source_logged = src_state;
-            ESP_LOGI(TAG, "pose source = %s (model_ready=%u)",
-                     (use_model != 0u) ? "esp-dl yolo11n-pose" : "mock / no person fallback",
-                     (unsigned)s_model_ready);
+            if (src_state == 2u) {
+                ESP_LOGI(TAG, "pose source = esp-dl yolo11n-pose (model_ready=1)");
+            } else if (src_state == 1u) {
+                ESP_LOGI(TAG, "pose source = no person in frame -> skeleton hidden "
+                              "(model_ready=1, hold=%u)", (unsigned)s_pose_hold);
+            } else {
+                ESP_LOGI(TAG, "pose source = mock (model not ready yet)");
+            }
         }
 
         if (use_model == 0u) {
-            if (mock_pose_source_next(&s_mock, &pkt->frame) == 0u) {
+            /* 只有「模型还没就绪」（仍在加载/初始化）才用合成骨架兜底。
+             * 模型已就绪但本帧没检测到人时**绝不伪造骨架**：否则屏幕上会一直挂着
+             * 一个标准深蹲火柴人，看起来就像"检测到的姿态卡住不动 / 乱飘"。
+             *
+             * 但也不能一丢检就立刻清空：本机命中率只有 20%~40%，逐帧清空会让骨架
+             * "闪一下消失、一两帧后又出现"，观感就是乱飘。这里允许保持
+             * APP_CFG_POSE_HOLD_FRAMES 帧（0.5~0.7 s），超过才真正隐藏。 */
+            if (s_model_ready == 0u) {
+                if (mock_pose_source_next(&s_mock, &pkt->frame) == 0u) {
+                    ui_infer_delay(&next, period);
+                    continue;
+                }
+            } else {
+                if (s_pose_hold < 0xFFFFu) {
+                    s_pose_hold++;
+                }
+                if (s_pose_hold > APP_CFG_POSE_HOLD_FRAMES) {
+                    s_has_frame = 0u;   /* 连续丢检太多：隐藏骨架，只留视频 */
+                }
                 ui_infer_delay(&next, period);
                 continue;
             }
         }
+        s_pose_hold = 0u;   /* 本帧检测到人：丢检计数清零 */
         if (pose_eval_process(&s_eval, &pkt->frame, &pkt->filtered, &pkt->eval) == 0u) {
             ui_infer_delay(&next, period);
             continue;
@@ -1671,6 +1699,7 @@ void ui_workout_init(void)
     s_video_logged = 0u;
     s_has_frame = 0u;
     s_source_logged = 0u;
+    s_pose_hold = 0u;
     s_video_ok = 0u;
     s_video_fail = 0u;
     s_frame_events = 0u;

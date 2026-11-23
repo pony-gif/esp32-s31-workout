@@ -200,6 +200,34 @@ extern "C" void pose_model_print_profile(void)
     }
 }
 
+/* ---- 单人目标跟踪 ----------------------------------------------------
+ * 之前每帧都重新选「得分最高的人」：画面里出现第二个人、或同一人的框分数抖动，
+ * 就会在两帧之间**换人** —— 骨架直接整体瞬移，看起来就是"关键点乱飘"。
+ * 现在优先选「与上一帧同一人」（关键点重心最近）的候选；只有重心位移超过
+ * 画面尺寸 1/4 才认为原目标已离开，退回按分数选。 */
+static float s_track_cx;
+static float s_track_cy;
+static bool  s_track_valid = false;
+
+/* 用有效关键点的重心代表"这个人在哪"，不依赖检测框字段（不同后处理版本字段名不同）。 */
+static void model_kp_centroid(const dl::detect::result_t &r, float *cx, float *cy)
+{
+    float sx = 0.0f;
+    float sy = 0.0f;
+    int n = 0;
+    for (size_t i = 0u; i + 1u < r.keypoint.size(); i += 2u) {
+        const int x = r.keypoint[i];
+        const int y = r.keypoint[i + 1u];
+        if (x > 0 && y > 0) {
+            sx += (float)x;
+            sy += (float)y;
+            n++;
+        }
+    }
+    *cx = (n > 0) ? (sx / (float)n) : 0.0f;
+    *cy = (n > 0) ? (sy / (float)n) : 0.0f;
+}
+
 extern "C" uint8_t pose_model_run(const uint8_t *rgb565, uint16_t width, uint16_t height,
                                   pose_frame_t *out, pose_model_stats_t *stats)
 {
@@ -237,18 +265,51 @@ extern "C" uint8_t pose_model_run(const uint8_t *rgb565, uint16_t width, uint16_
         stats->avg_total_us = s_total_sum_us / s_frame_count;
     }
 
-    /* 单人边界：只取分数最高的一人。 */
+    /* 单人边界：优先沿用上一帧的目标，避免多人场景下换人。
+     * （跟踪状态 s_track_* 与 model_kp_centroid() 定义在文件级，见本函数上方。） */
     const dl::detect::result_t *best = nullptr;
-    for (const auto &r : results) {
-        if (best == nullptr || r.score > best->score) {
-            best = &r;
+    float best_cx = 0.0f;
+    float best_cy = 0.0f;
+    if (s_track_valid) {
+        float best_d2 = 1e18f;
+        for (const auto &r : results) {
+            float cx = 0.0f;
+            float cy = 0.0f;
+            model_kp_centroid(r, &cx, &cy);
+            const float dx = cx - s_track_cx;
+            const float dy = cy - s_track_cy;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best = &r;
+                best_cx = cx;
+                best_cy = cy;
+            }
+        }
+        const float limit = 0.25f * (float)width;   /* 位移超过画面 1/4 视为换人 */
+        if (best != nullptr && best_d2 > limit * limit) {
+            best = nullptr;
         }
     }
     if (best == nullptr) {
+        for (const auto &r : results) {
+            if (best == nullptr || r.score > best->score) {
+                best = &r;
+            }
+        }
+        if (best != nullptr) {
+            model_kp_centroid(*best, &best_cx, &best_cy);
+        }
+    }
+    if (best == nullptr) {
+        s_track_valid = false;
         std::snprintf(s_last_error, sizeof(s_last_error), "no person detected (score_thr=%.2f)",
                       (double)APP_CFG_BOX_SCORE_MIN);
         return 0u;
     }
+    s_track_cx = best_cx;
+    s_track_cy = best_cy;
+    s_track_valid = true;
 
     std::memset(out, 0, sizeof(*out));
     out->box_score = best->score;
@@ -261,7 +322,11 @@ extern "C" uint8_t pose_model_run(const uint8_t *rgb565, uint16_t width, uint16_
         }
         const int x = best->keypoint[ix];
         const int y = best->keypoint[ix + 1u];
-        if (x > 0 && y > 0) {
+        /* 越界点必须丢弃：官方后处理只保证"点在框内且 kpt conf>=0.5"，
+         * 但框本身可能超出图像（人在画面边缘），此时 x/y 会是负数或 >= 尺寸。
+         * 早期只判 x>0 && y>0，越界点照样被当成有效点画到角落 —— 这也是
+         * "关键点乱飘"的一个来源。 */
+        if (x > 0 && y > 0 && x < width && y < height) {
             out->kp[k].x = (float)x;
             out->kp[k].y = (float)y;
             /* 官方 postprocessor 内部按 kpt conf>=0.5 过滤，只输出 (x,y)。
