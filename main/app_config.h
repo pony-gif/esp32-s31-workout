@@ -27,7 +27,11 @@
 /* ==========================================================================
  * 二、关键点平滑与插值
  * ========================================================================== */
-#define APP_CFG_JUMP_TORSO_RATIO     (0.15f)   /* 单位: 倍躯干长度；[初值待标定] 单帧跳变阈值 0.15 */
+/* 单帧跳变阈值：3~4 fps 实测下，一次 1.5 s 深蹲每帧实际位移常达 10~15 px，
+ * 而躯干长在 240x240 画面里只有 50~70 px -> 0.15 倍的限幅（7~10 px）
+ * 会把真实动作每一帧都判成「跳变」并拉回上一帧，角度直接卡住不动。
+ * 0.35 倍（17~24 px）既能放过真人动作，又能挡住 YOLO 的错点跳变。 */
+#define APP_CFG_JUMP_TORSO_RATIO     (0.35f)   /* 单位: 倍躯干长度；[已按 3~4 fps 实测调整] */
 #define APP_CFG_SMOOTH_WINDOW_FRAMES (5u)      /* 单位: 帧；[开题报告原文] 滑动窗口 5 帧 */
 #define APP_CFG_INTERP_MAX_FRAMES    (3u)      /* 单位: 帧；[开题报告原文] 插值最多补 3 帧 */
 #define APP_CFG_LIMB_RATIO_MIN       (0.80f)   /* 单位: 无量纲；[开题报告原文] 左右肢段长度比下限 */
@@ -289,7 +293,10 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #define APP_CFG_EVAL_JUMP_ENABLED        (1u)      /* 步骤 3：限幅滤波 */
 #endif
 #ifndef APP_CFG_EVAL_SMOOTH_ENABLED
-#define APP_CFG_EVAL_SMOOTH_ENABLED      (1u)      /* 步骤 4：5 帧滑动平均 */
+/* 3~4 fps 实测下窗口 5 帧 = 1.2~1.7 s 延迟：骨架已经蹲到底，角度还停在半路，
+ * 且均值永远抹掉真实极值（看不清蹲得多深）。默认关闭，抖动交给限幅 + 肢长约束。
+ * 若将来推理回到 10 fps 以上，可用 -DAPP_CFG_EVAL_SMOOTH_ENABLED=1 打开做消融。 */
+#define APP_CFG_EVAL_SMOOTH_ENABLED      (0u)      /* 步骤 4：5 帧滑动平均（默认关） */
 #endif
 #ifndef APP_CFG_EVAL_MULTI_FRAME_CONFIRM
 #define APP_CFG_EVAL_MULTI_FRAME_CONFIRM (1u)      /* FSM 多帧确认；0=单帧即迁移 */

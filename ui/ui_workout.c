@@ -42,15 +42,19 @@ static const char *TAG = "ui_workout";
 /* 事件泵单次 drain 上限。 */
 static const uint32_t DRAIN_MAX_EVENTS = 32u;
 
-/* 双缓冲：生产者任务交替写入，保证 UI 读取时指针内容不会被当场覆盖。
- * frame 是数据源原始帧，filtered 是滤波后供 UI 画骨架的帧，
- * eval 是真实 pose_eval 管线的输出。 */
+/* 多缓冲：生产者任务轮转写入，保证 UI 读取时指针内容不会被当场覆盖。
+ * frame 是数据源原始帧，filtered 是滤波后供 UI 画骨架与算角度的帧（同源），
+ * eval 是真实 pose_eval 管线的输出。
+ * 缓冲数：推理 3 fps、UI 66 ms，正常只需 2 个；但触摸 I2C 卡死时 LVGL 会阻塞 1 s+，
+ * 期间生产者能写 3 帧以上 —— 2 个缓冲会被覆盖，UI 拿到的 frame/eval 来自不同帧
+ * （表现为「骨架和数字对不上」）。4 个缓冲把这个窗口拉到 1.3 s 以上。 */
+#define UI_PACKET_SLOTS (4u)
 typedef struct {
     pose_frame_t  frame;
     pose_frame_t  filtered;
     eval_result_t eval;
 } ui_workout_packet_t;
-static ui_workout_packet_t s_packets[2];
+static ui_workout_packet_t s_packets[UI_PACKET_SLOTS];
 static uint8_t s_packet_toggle;
 
 static app_event_bus_t *s_bus;
@@ -153,10 +157,14 @@ static uint32_t s_prev_frame_count;
 static uint32_t s_prev_rep_ms;     /* 上次显示的 rep 用时（避免重复 set_text） */
 /* 左列「关键角度」当前对应的动作（-1 = 尚未设置，强制首次刷新字段名） */
 static int32_t s_ang_mode = -1;
-/* 骨架帧率：每秒新增的骨架帧数（s_pose_seq 增量），与画面 fps 区分开。 */
+/* 骨架帧率：每秒新增的骨架帧数（推理真实产出），与画面 fps 区分开。 */
 static volatile uint32_t s_pose_fps;
 static uint32_t s_prev_pose_fps;
-static uint32_t s_prev_pose_seq;
+/* 推理任务真实产出的帧数（单调递增）。状态栏的 pose 必须用它算 ——
+ * 用 s_pose_seq（UI 侧消费次数）统计会在 LVGL 被触摸 I2C 阻塞时假低：
+ * 卡 1 s 期间推理产出 3 帧，阻塞结束一次 drain 只算 1 帧，屏幕上就显示 0/1。 */
+static volatile uint32_t s_pose_produced;
+static uint32_t s_prev_pose_produced;
 static uint32_t s_render_win;
 static uint32_t s_log_prev_frames;
 static uint32_t s_last_log_tick;
@@ -1240,8 +1248,8 @@ static void ui_log_refresh_stats(uint32_t now_ms)
         const uint32_t frames = s_video_frame_count - s_prev_frame_count;
         s_prev_frame_count = s_video_frame_count;
         s_disp_fps = frames;
-        const uint32_t poses = s_pose_seq - s_prev_pose_seq;
-        s_prev_pose_seq = s_pose_seq;
+        const uint32_t poses = s_pose_produced - s_prev_pose_produced;
+        s_prev_pose_produced = s_pose_produced;
         s_pose_fps = poses;
         ui_refresh_status_bar();
         s_canvas_redraws = 0u;
@@ -1480,7 +1488,7 @@ static void ui_pose_source_task(void *arg)
             continue;
         }
         const uint8_t idx = s_packet_toggle;
-        s_packet_toggle = (uint8_t)(s_packet_toggle ^ 1u);
+        s_packet_toggle = (uint8_t)((s_packet_toggle + 1u) % UI_PACKET_SLOTS);
         ui_workout_packet_t *pkt = &s_packets[idx];
 
         /* 把采集任务最新发布的那一帧拷进推理私有缓冲：前向要跑 ~235 ms，
@@ -1562,6 +1570,7 @@ static void ui_pose_source_task(void *arg)
             ui_infer_delay(&next, period);
             continue;
         }
+        s_pose_produced++;   /* 真实产出计数（状态栏 pose fps 口径） */
 
         if (s_scale_warn_logged == 0u && pose_eval_scale_warn(&s_eval) != 0u) {
             s_scale_warn_logged = 1u;
@@ -1569,11 +1578,15 @@ static void ui_pose_source_task(void *arg)
                           "using default px/cm, length thresholds need calibration");
         }
 
-        /* 关键两点：投**原始帧**（不经过 5 帧滑动平均，避免骨架滞后半秒），
+        /* 关键两点：投**滤波后帧**（pkt->filtered）而不是原始帧 —— 参数栏的角度是在
+         * filtered 上算出来的（pose_eval_process 内部 filter -> features），
+         * 骨架必须画同一份点，否则「画面上腿已经蹲下去、数字还停在半路」。
+         * 已关闭 5 帧滑动平均（APP_CFG_EVAL_SMOOTH_ENABLED=0），filtered 只比原始帧
+         * 多了丢点插值 / 肢长回退 / 跳变限幅，滞后不超过 1 帧。
          * value 只作诊断（渲染用采集任务发布的帧槽）。 */
         app_event_t frame_evt = { .type = EVT_FRAME_READY,
                                   .value = (have_frame != 0u) ? (int32_t)src_idx : (int32_t)UI_NO_FRAME_IDX,
-                                  .frame = &pkt->frame };
+                                  .frame = &pkt->filtered };
         app_event_t eval_evt  = { .type = EVT_POSTURE_WARN, .value = (int32_t)pkt->eval.phase,
                                   .frame = &pkt->eval };
         (void)app_events_send(s_bus, &frame_evt, APP_CFG_UI_EVENT_RECV_TIMEOUT_MS);
@@ -1649,7 +1662,7 @@ void ui_workout_init(void)
     s_log_prev_frames = s_video_frame_count;
     s_disp_fps = 0u;
     s_pose_fps = 0u;
-    s_prev_pose_seq = s_pose_seq;
+    s_prev_pose_produced = s_pose_produced;
     s_prev_pose_fps = 0u;
     s_render_win = 0u;
     s_video_ppa_cnt = 0u;
