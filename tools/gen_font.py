@@ -33,11 +33,13 @@ chars = sorted(chars, key=ord)
 font = ImageFont.truetype(OTF, SIZE)
 ascent, descent = font.getmetrics()
 line_height = SIZE + descent   # 紧凑行高：20px 字形刚好填满高度 26 的 label
-base_line = line_height - ascent - 1
+# LVGL 字形顶位置 = line_height - base_line - ascent（相对 label 顶部）。
+# 这里取 +1 → 字形顶 = -1px（汉字字形顶部本身有 1~2px 空白，不会被裁），
+# 相比最初的 base_line=descent 是净下移 3px（用户实测反馈：下移 5px 太多，回退 2px）。
+# 微调方法：改这个常量即可（越大文字越靠上）。当前 1 → base_line=3。
+base_line = line_height - ascent + 1
 if base_line < 0:
     base_line = 0
-# 说明：LVGL 的字形顶部 = line_height - base_line - ascent（相对 label 顶部）。
-# 取 -1 使字形顶距 label 顶部 1px，避免贴边/被裁；原先 base_line=descent 会让顶部超出 4~5px。
 
 glyphs = []          # (unicode, adv_w, box_w, box_h, ofs_x, ofs_y, byte_index)
 bitmap = bytearray()

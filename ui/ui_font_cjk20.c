@@ -1,5 +1,5 @@
 /* ui_font_cjk20.c —— 由 tools/gen_font.py 生成，勿手改
- * 字符数 342，bpp 4，line_height 26，base_line 1，bitmap 50424 bytes */
+ * 字符数 342，bpp 4，line_height 26，base_line 3，bitmap 50424 bytes */
 
 #include "ui_font_cjk20.h"
 
@@ -3568,7 +3568,7 @@ const lv_font_t ui_font_cjk20 = {
     .get_glyph_dsc = lv_font_get_glyph_dsc_fmt_txt,
     .get_glyph_bitmap = lv_font_get_bitmap_fmt_txt,
     .line_height = 26,
-    .base_line = 1,
+    .base_line = 3,
     .subpx = LV_FONT_SUBPX_NONE,
     .underline_position = -2,
     .underline_thickness = 1,
