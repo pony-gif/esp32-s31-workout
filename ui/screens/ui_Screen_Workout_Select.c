@@ -63,10 +63,10 @@ static void on_start(lv_event_t * e)
     ui_workout_dispatch(EVT_CMD_START, 0);
 }
 
-/* 机位提示：弱化色小字，统一排在底部提示面板里。 */
+/* 机位提示：弱化色小字，统一排在底部提示面板里（20px 中文，行高 26）。 */
 static void add_hint_row(lv_obj_t *parent, const char *text, int32_t y)
 {
-    lv_obj_t *lab = ui_workout_make_label(parent, text, 60, y, 400, 22);
+    lv_obj_t *lab = ui_workout_make_label(parent, text, 60, y, 400, 26);
     lv_obj_set_style_text_color(lab, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
 }
 
@@ -126,12 +126,12 @@ void ui_Screen_Workout_Select_screen_init(void)
     ui_Select_Btn_Height_Inc = ui_workout_make_button(ui_Screen_Workout_Select, UI_STR_HEIGHT_INC,
                                                       290, 290, 60, 46, on_height_inc);
 
-    /* 机位提示卡片 */
-    (void)ui_workout_make_panel(ui_Screen_Workout_Select, 40, 360, 440, 104);
-    add_hint_row(ui_Screen_Workout_Select, UI_STR_CAMERA_HINT_1, 368);
-    add_hint_row(ui_Screen_Workout_Select, UI_STR_CAMERA_HINT_2, 390);
-    add_hint_row(ui_Screen_Workout_Select, UI_STR_CAMERA_HINT_3, 412);
-    add_hint_row(ui_Screen_Workout_Select, UI_STR_CAMERA_HINT_4, 434);
+    /* 机位提示卡片（4 行 × 26px 行高） */
+    (void)ui_workout_make_panel(ui_Screen_Workout_Select, 40, 360, 440, 118);
+    add_hint_row(ui_Screen_Workout_Select, UI_STR_CAMERA_HINT_1, 366);
+    add_hint_row(ui_Screen_Workout_Select, UI_STR_CAMERA_HINT_2, 392);
+    add_hint_row(ui_Screen_Workout_Select, UI_STR_CAMERA_HINT_3, 418);
+    add_hint_row(ui_Screen_Workout_Select, UI_STR_CAMERA_HINT_4, 444);
 
     /* 主 CTA：咖啡机式橙色大圆角按钮 */
     ui_Select_Btn_Start = ui_workout_make_cta(ui_Screen_Workout_Select, UI_STR_BTN_START,

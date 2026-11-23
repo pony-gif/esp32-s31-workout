@@ -209,10 +209,7 @@ lv_obj_t *ui_workout_make_label(lv_obj_t *parent, const char *text,
     lv_label_set_text(lab, text);
     lv_obj_set_pos(lab, x, y);
     lv_obj_set_size(lab, w, h);
-    /* 全部文案统一居中对齐（数字、标签、标题都居中，视觉更整齐）。 */
-    lv_obj_set_style_text_align(lab, LV_TEXT_ALIGN_CENTER, 0);
-    /* 中文文案统一用项目专用字库 ui_font_cjk20（20px / 4bpp，含 ui_strings.h 全部字符，
-     * 由 gen_font.py 从思源黑体生成）；数值控件另行设 Montserrat。 */
+    /* 默认左对齐（表格化排版更整齐）；需要居中的控件（画布提示 / 倒计时 / 按钮）各自显式设置。 */
     ui_workout_style_text(lab, &ui_font_cjk20, APP_CFG_UI_SKIN_TEXT);
     return lab;
 }
@@ -258,7 +255,7 @@ lv_obj_t *ui_workout_make_button(lv_obj_t *parent, const char *text,
     lv_obj_t *lab = lv_label_create(btn);
     lv_label_set_text(lab, text);
     lv_obj_set_align(lab, LV_ALIGN_CENTER);
-    ui_workout_style_text(lab, &lv_font_source_han_sans_sc_16_cjk, APP_CFG_UI_SKIN_TEXT);
+    ui_workout_style_text(lab, &ui_font_cjk20, APP_CFG_UI_SKIN_TEXT);
     return btn;
 }
 
@@ -276,8 +273,8 @@ lv_obj_t *ui_workout_make_cta(lv_obj_t *parent, const char *text,
     lv_obj_set_style_bg_color(btn, lv_color_hex(APP_CFG_UI_SKIN_ACCENT_DARK), LV_STATE_PRESSED);
     lv_obj_t *lab = lv_obj_get_child(btn, 0);
     if (lab != NULL) {
-        /* 主 CTA 文字同样用 CJK 16px（中文“开始/再来一组”），颜色用深色保证对比。 */
-        lv_obj_set_style_text_font(lab, &lv_font_source_han_sans_sc_16_cjk, 0);
+        /* 主 CTA 文字同样用项目字库（中文“开始/再来一组”），深色文字保证对比。 */
+        lv_obj_set_style_text_font(lab, &ui_font_cjk20, 0);
         lv_obj_set_style_text_color(lab, lv_color_hex(APP_CFG_UI_SKIN_HEADER), 0);
     }
     return btn;

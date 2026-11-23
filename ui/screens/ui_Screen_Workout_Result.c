@@ -44,8 +44,9 @@ static lv_obj_t *add_result_row(lv_obj_t *parent, const char *name, const char *
     lv_obj_t *key = ui_workout_make_label(parent, name, 70, *y, 320, 30);
     lv_obj_set_style_text_color(key, lv_color_hex(APP_CFG_UI_SKIN_TEXT_DIM), 0);
     lv_obj_t *val = ui_workout_make_label(parent, init, 430, *y, 280, 30);
-    /* 数值用 Montserrat 24px（CJK 字体固定 16px，数字会偏小）。 */
+    /* 数值用 Montserrat 24px 并右对齐，形成「字段名左 / 数值右」的整齐表格。 */
     lv_obj_set_style_text_font(val, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_align(val, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_color(val, lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
     *y += 32;
     return val;
