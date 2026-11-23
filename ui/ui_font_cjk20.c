@@ -1,4 +1,4 @@
-/* ui_font_cjk20.c —— 由 %TEMP%\gen_font.py 生成，勿手改
+/* ui_font_cjk20.c —— 由 tools/gen_font.py 生成，勿手改
  * 字符数 342，bpp 4，line_height 26，base_line 6，bitmap 50435 bytes */
 
 #include "ui_font_cjk20.h"
