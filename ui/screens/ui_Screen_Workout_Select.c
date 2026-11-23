@@ -75,7 +75,7 @@ static void enlarge_card_text(lv_obj_t *card)
 {
     lv_obj_t *lab = (card != NULL) ? lv_obj_get_child(card, 0) : NULL;
     if (lab != NULL) {
-        lv_obj_set_style_text_font(lab, &lv_font_source_han_sans_sc_16_cjk, 0);
+        lv_obj_set_style_text_font(lab, &ui_font_cjk20, 0);
     }
 }
 

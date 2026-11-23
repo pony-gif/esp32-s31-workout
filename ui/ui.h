@@ -9,6 +9,7 @@
 #define UI_H
 
 #include "lvgl.h"
+#include "ui_font_cjk20.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -209,8 +209,11 @@ lv_obj_t *ui_workout_make_label(lv_obj_t *parent, const char *text,
     lv_label_set_text(lab, text);
     lv_obj_set_pos(lab, x, y);
     lv_obj_set_size(lab, w, h);
-    /* 中文文案统一用 SourceHanSansSC 16px（sdkconfig 已启用）；数值控件另行设 Montserrat。 */
-    ui_workout_style_text(lab, &lv_font_source_han_sans_sc_16_cjk, APP_CFG_UI_SKIN_TEXT);
+    /* 全部文案统一居中对齐（数字、标签、标题都居中，视觉更整齐）。 */
+    lv_obj_set_style_text_align(lab, LV_TEXT_ALIGN_CENTER, 0);
+    /* 中文文案统一用项目专用字库 ui_font_cjk20（20px / 4bpp，含 ui_strings.h 全部字符，
+     * 由 gen_font.py 从思源黑体生成）；数值控件另行设 Montserrat。 */
+    ui_workout_style_text(lab, &ui_font_cjk20, APP_CFG_UI_SKIN_TEXT);
     return lab;
 }
 
@@ -218,7 +221,18 @@ lv_obj_t *ui_workout_make_title(lv_obj_t *parent, const char *text,
                                 int32_t x, int32_t y, int32_t w, int32_t h)
 {
     lv_obj_t *lab = ui_workout_make_label(parent, text, x, y, w, h);
-    lv_obj_set_style_text_font(lab, &lv_font_source_han_sans_sc_16_cjk, 0);
+    /* 标题按内容选字号：纯 ASCII（workout / result）用 Montserrat 32px，
+     * 含中文（训练中）才退回 CJK 16px —— 内置 CJK 字体只有 14/16px 两档。 */
+    uint8_t ascii_only = 1u;
+    for (const char *p = text; *p != '\0'; ++p) {
+        if ((uint8_t)*p >= 0x80u) {
+            ascii_only = 0u;
+            break;
+        }
+    }
+    lv_obj_set_style_text_font(lab,
+                               (ascii_only != 0u) ? &lv_font_montserrat_32
+                                                  : &ui_font_cjk20, 0);
     return lab;
 }
 

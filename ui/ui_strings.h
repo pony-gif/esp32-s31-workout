@@ -10,8 +10,8 @@
 #ifndef UI_STRINGS_H
 #define UI_STRINGS_H
 
-/* 页面 A · 动作选择 */
-#define UI_STR_SELECT_TITLE       "健身训练"
+/* 页面 A · 动作选择（大标题保留英文，用 Montserrat 32px 更醒目） */
+#define UI_STR_SELECT_TITLE       "workout"
 #define UI_STR_SQUAT              "深蹲"
 #define UI_STR_PUSHUP             "俯卧撑"
 #define UI_STR_PLANK              "平板支撑"
@@ -73,8 +73,8 @@
 #define UI_STR_ERR_ASYMMETRY      "左右不对称"
 #define UI_STR_ERR_ARM_ABDUCTION  "手臂外展过大"
 
-/* 页面 C · 训练结果 */
-#define UI_STR_RESULT_TITLE       "训练结果"
+/* 页面 C · 训练结果（大标题保留英文） */
+#define UI_STR_RESULT_TITLE       "result"
 #define UI_STR_RESULT_TOTAL       "总次数"
 #define UI_STR_RESULT_AVG         "平均分"
 #define UI_STR_RESULT_AVG_RANGE   "平均幅度"

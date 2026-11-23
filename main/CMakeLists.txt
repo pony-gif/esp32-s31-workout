@@ -4,6 +4,7 @@ set(WORKOUT_UI_DIR "${CMAKE_CURRENT_LIST_DIR}/../ui")
 file(GLOB WORKOUT_UI_SRCS
     "${WORKOUT_UI_DIR}/ui.c"
     "${WORKOUT_UI_DIR}/ui_workout.c"
+    "${WORKOUT_UI_DIR}/ui_font_cjk20.c"
     "${WORKOUT_UI_DIR}/screens/ui_Screen_Workout_*.c"
 )
 
