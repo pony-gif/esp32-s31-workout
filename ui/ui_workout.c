@@ -89,6 +89,16 @@ static uint32_t s_video_sw_cnt;             /* 诊断：软件回退帧数 */
 static pose_frame_t s_last_frame;
 static volatile uint8_t s_has_frame;   /* 生产者（无人时）会清 0，让 UI 别画旧骨架 */
 static uint8_t s_video_logged;
+
+/* ---- 骨架插帧状态（推理 3 fps -> 绘制 15 fps）----
+ * s_prev_frame 是"上一帧"，用于和 s_last_frame 一起估速度；
+ * s_last_rx_ms / s_prev_rx_ms 记录这两帧到达 UI 的时刻（lv_tick，与定时器同源），
+ * 不能用 pose_frame_t.timestamp_ms —— 那是推理刚产出时的时间，等 UI 拿到已经过了一个周期。 */
+static pose_frame_t s_prev_frame;
+static uint32_t     s_prev_rx_ms;
+static uint8_t      s_prev_valid;
+static uint32_t     s_last_rx_ms;
+static pose_frame_t s_draw_frame;      /* 插值后的待绘制帧（不改动 s_last_frame 真值） */
 static volatile uint32_t s_video_frame_count;  /* 采集成功帧数（单调递增，渲染签名用） */
 /* 画布内容签名：帧计数 + 骨架更新序号 + 骨架有无。三者都没变时画布内容必然不变，
  * 跳过整幅 450x450 blit + 骨架绘制 + invalidate。
@@ -615,9 +625,60 @@ void ui_workout_render_frame(const pose_frame_t *frame)
     if (frame == NULL) {
         return;
     }
+    /* 插帧需要"上一帧 + 两帧到达间隔"来估速度：先把旧的 s_last_frame 挪到 prev。 */
+    if (s_has_frame != 0u) {
+        s_prev_frame = s_last_frame;
+        s_prev_rx_ms = s_last_rx_ms;
+        s_prev_valid = 1u;
+    }
     s_last_frame = *frame;
+    s_last_rx_ms = lv_tick_get();
     s_has_frame = 1u;
     s_pose_seq++;   /* 骨架更新序号：渲染侧据此判断「画面内容是否变化」 */
+}
+
+/* 用最近两帧关键点的位移速度，把骨架外推到 now_ms 时刻。
+ * 只做"有限外推"（最多 APP_CFG_POSE_EXTRAP_MAX_MS），且：
+ *   - 任一侧缺失的点保持当前帧原值（不猜）；
+ *   - 两帧间隔异常（过小/掉帧过大）时退化为"直接画最新帧"。
+ * 返回 1 表示 s_draw_frame 可用于绘制。 */
+static uint8_t ui_pose_interp(uint32_t now_ms)
+{
+    if (s_has_frame == 0u) {
+        return 0u;
+    }
+    s_draw_frame = s_last_frame;
+#if APP_CFG_POSE_INTERP_ENABLED
+    if (s_prev_valid == 0u) {
+        return 1u;
+    }
+    const uint32_t dt = (s_last_rx_ms > s_prev_rx_ms) ? (s_last_rx_ms - s_prev_rx_ms) : 0u;
+    if (dt < APP_CFG_POSE_INTERP_MIN_DT_MS || dt > APP_CFG_POSE_INTERP_MAX_DT_MS) {
+        return 1u;   /* 间隔不可信：不估速度，直接画最新帧 */
+    }
+    uint32_t age = now_ms - s_last_rx_ms;
+    if (age > APP_CFG_POSE_EXTRAP_MAX_MS) {
+        age = APP_CFG_POSE_EXTRAP_MAX_MS;
+    }
+    if (age == 0u) {
+        return 1u;
+    }
+    const float k = (float)age / (float)dt;
+    for (uint32_t i = 0u; i < APP_KP_COUNT; ++i) {
+        const float px = s_prev_frame.kp[i].x;
+        const float py = s_prev_frame.kp[i].y;
+        const float cx = s_last_frame.kp[i].x;
+        const float cy = s_last_frame.kp[i].y;
+        if (px <= 0.0f || py <= 0.0f || cx <= 0.0f || cy <= 0.0f) {
+            continue;   /* 上一帧或当前帧该点无效：不外推 */
+        }
+        s_draw_frame.kp[i].x = cx + (cx - px) * k;
+        s_draw_frame.kp[i].y = cy + (cy - py) * k;
+    }
+#else
+    (void)now_ms;
+#endif
+    return 1u;
 }
 
 /* 每帧合成：用事件带来的配对帧（与骨架严格同一帧）-> 单遍写画布 ->
@@ -633,8 +694,19 @@ static void ui_render_video_and_pose(void)
     s_draw_buf = buf;
     s_draw_stride = stride;
 
+    /* 插帧活跃判定：最近一帧还在外推窗口内 → 骨架位置每个 LVGL 节拍都在变，
+     * 此时不能用"内容签名"跳过重绘（否则插帧就白做了）。 */
+    const uint32_t now_ms = lv_tick_get();
+    uint8_t interp_active = 0u;
+#if APP_CFG_POSE_INTERP_ENABLED
+    if (s_has_frame != 0u && s_prev_valid != 0u &&
+        (now_ms - s_last_rx_ms) <= APP_CFG_POSE_EXTRAP_MAX_MS) {
+        interp_active = 1u;
+    }
+#endif
+
     const uint8_t idx = s_display_idx;
-    if (s_render_sig_valid != 0u &&
+    if (interp_active == 0u && s_render_sig_valid != 0u &&
         s_video_frame_count == s_render_sig_count &&
         s_pose_seq == s_render_sig_pose_seq &&
         s_has_frame == s_render_sig_has_frame) {
@@ -666,8 +738,10 @@ static void ui_render_video_and_pose(void)
     }
     if (have_video != 0u) { s_video_ok++; } else { s_video_fail++; }
 
-    if (s_has_frame != 0u) {
-        ui_workout_draw_pose(&s_last_frame);
+    if (s_has_frame != 0u && ui_pose_interp(now_ms) != 0u) {
+        /* 画的是插值后的 s_draw_frame：与"最新一帧 + 速度外推"一致，
+         * 但角度/评分仍用推理真值，互不影响。 */
+        ui_workout_draw_pose(&s_draw_frame);
     }
     /* 只让画布区域失效，绝不整屏 invalidate。 */
     lv_obj_invalidate(canvas);
@@ -1700,6 +1774,8 @@ void ui_workout_init(void)
     s_has_frame = 0u;
     s_source_logged = 0u;
     s_pose_hold = 0u;
+    s_prev_valid = 0u;      /* 插帧历史作废：新一组不能沿用上一组的速度 */
+    s_last_rx_ms = 0u;
     s_video_ok = 0u;
     s_video_fail = 0u;
     s_frame_events = 0u;

@@ -297,6 +297,18 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * （避免真的没人时骨架永久卡在屏幕上不动）。 */
 #define APP_CFG_POSE_HOLD_FRAMES     (2u)
 
+/* ---- 骨架插帧（体感提速，不改推理）----------------------------------
+ * 推理 3 fps（每帧 332 ms），但 LVGL 定时器 15 fps（66 ms）。
+ * 用最近两帧关键点的位移速度做**有限外推**，把骨架画到"当前时刻应在的位置"，
+ * 观感从 3 fps 变成 ~15 fps 的连续运动；推理链路与角度计算完全不动。
+ * 外推时长上限取略小于一个推理周期，避免越过真实位置后回弹（过冲抖动）。 */
+#ifndef APP_CFG_POSE_INTERP_ENABLED
+#define APP_CFG_POSE_INTERP_ENABLED     (1u)
+#endif
+#define APP_CFG_POSE_EXTRAP_MAX_MS      (300u)  /* 单位: ms；[可调] 最大外推时长 */
+#define APP_CFG_POSE_INTERP_MIN_DT_MS   (30u)   /* 单位: ms；两帧间隔小于它不估速度 */
+#define APP_CFG_POSE_INTERP_MAX_DT_MS   (1500u) /* 单位: ms；间隔大于它视为掉帧，不外推 */
+
 #ifndef APP_CFG_EVAL_EMA_ENABLED
 /* 一阶指数移动平均（EMA）：3~4 fps 下 5 帧窗口平均会带来 1.2~1.7 s 延迟，
  * 骨架看着"慢半拍"；EMA 的延迟约 1 帧（0.3 s），既压得住 YOLO ±10 px 的抖动，
