@@ -215,9 +215,9 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 /* 推理任务绑核：235 ms 的前向独占一个核，避免拖慢采集/渲染。 */
 #define APP_CFG_INFER_TASK_CORE         (1)
 /* 性能实测辅助：1 = 开机直接进入训练页并开始推理（跳过触摸交互）。
- * 当前默认 1：本轮参数栏改版需要开机能直接看到训练页（GT911 触摸在部分板子上
- * 会报 I2C 超时，点不动）。正式交付请在验收后改回 0，恢复"选择页 → 点进训练页"。 */
-#define APP_CFG_UI_AUTOSTART_TRAINING   (1u)
+ * 当前默认 0：上电停在「选择页」，由用户点进训练页（正式交付形态）。
+ * 排查问题时临时改 1 可跳过触摸交互（部分板子 GT911 会报 I2C 超时，点不动）。 */
+#define APP_CFG_UI_AUTOSTART_TRAINING   (0u)
 /* 推理链路逐轮诊断（[infer] 日志）：默认关闭；排查「有帧拿不到 / 单轮过慢」时改 1。 */
 #define APP_CFG_UI_INFER_DIAG           (0u)
 /* 启动时是否打印 ESP-DL 每层 latency（dl::Model::profile(true)）。

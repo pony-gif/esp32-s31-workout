@@ -134,6 +134,28 @@ static volatile uint32_t s_last_infer_ms;
 static volatile uint32_t s_last_pre_ms;
 static volatile uint32_t s_last_net_ms;
 static volatile uint32_t s_last_post_ms;
+/* net 窗口统计：每次 [pose] 日志输出 min/avg/max 后清零。
+ * 单点 net 看不出趋势，而 net 对 PSRAM 带宽争用极敏感（45Hz vs 58Hz 差 70ms），
+ * 需要窗口内的分布才能判断一次改动到底有没有效果。 */
+static uint32_t s_net_win_n;
+static uint32_t s_net_win_sum;
+static uint32_t s_net_win_min = 0xFFFFFFFFu;
+static uint32_t s_net_win_max;
+
+static void ui_net_stats_add(uint32_t net_ms)
+{
+    if (net_ms == 0u) {
+        return;
+    }
+    s_net_win_n++;
+    s_net_win_sum += net_ms;
+    if (net_ms < s_net_win_min) {
+        s_net_win_min = net_ms;
+    }
+    if (net_ms > s_net_win_max) {
+        s_net_win_max = net_ms;
+    }
+}
 static ui_state_t s_state;
 static ui_workout_result_t s_result;
 static lv_timer_t *s_timer;
@@ -1361,7 +1383,8 @@ static void ui_log_refresh_stats(uint32_t now_ms)
     s_log_prev_frames = s_video_frame_count;
     const uint32_t fps_x10 = (frames_win * 10u) / win_s;
     ESP_LOGI(TAG, "[pose] mode=%d reps=%u model=%u hit=%u miss=%u box=%u.%02u kp=%u infer=%ums(pre=%u net=%u post=%u) "
-                  "fps=%u.%u draw=%u ppa=%u sw=%u video=%u/%u evt=%u",
+                  "fps=%u.%u draw=%u ppa=%u sw=%u video=%u/%u evt=%u "
+                  "net(min/avg/max)=%u/%u/%u n=%u",
              (int)s_mode, (unsigned)s_state.rep_count,
              (unsigned)s_model_ready,
              (unsigned)s_model_ok_cnt, (unsigned)s_model_none_cnt,
@@ -1371,7 +1394,13 @@ static void ui_log_refresh_stats(uint32_t now_ms)
              (unsigned)(fps_x10 / 10u), (unsigned)(fps_x10 % 10u),
              (unsigned)s_render_win, (unsigned)s_video_ppa_cnt, (unsigned)s_video_sw_cnt,
              (unsigned)s_video_ok, (unsigned)s_video_fail,
-             (unsigned)s_frame_events);
+             (unsigned)s_frame_events,
+             /* net 窗口统计（min/avg/max/n）：min 反映最好的情况，
+              * max 反映总线最拥挤的时候，二者之差就是 PSRAM 争用的抖动幅度。 */
+             (unsigned)((s_net_win_n > 0u) ? s_net_win_min : 0u),
+             (unsigned)((s_net_win_n > 0u) ? (s_net_win_sum / s_net_win_n) : 0u),
+             (unsigned)s_net_win_max,
+             (unsigned)s_net_win_n);
     /* 正常 net ≈ 270 ms（3~4 fps）。持续 >1 s 说明权重访问路径变慢
      * （PSRAM 降频 / cache 失效），此时画面正常但骨架几乎不更新、无法计数。
      * 注意：日志必须保持 ASCII —— 串口终端按 GBK 解码，中文会显示成 ?????。 */
@@ -1388,6 +1417,11 @@ static void ui_log_refresh_stats(uint32_t now_ms)
     s_render_win = 0u;
     s_video_ppa_cnt = 0u;
     s_video_sw_cnt = 0u;
+    /* net 统计窗口清零（下一次日志重新累计） */
+    s_net_win_n = 0u;
+    s_net_win_sum = 0u;
+    s_net_win_min = 0xFFFFFFFFu;
+    s_net_win_max = 0u;
 }
 
 /* ------------------------------------------------------------ 事件泵（ui_task） */
@@ -1624,6 +1658,7 @@ static void ui_pose_source_task(void *arg)
                 s_last_pre_ms = (uint32_t)(model_stats.preprocess_us / 1000u);
                 s_last_net_ms = (uint32_t)(model_stats.infer_us / 1000u);
                 s_last_post_ms = (uint32_t)(model_stats.postprocess_us / 1000u);
+                ui_net_stats_add(s_last_net_ms);
             } else {
                 /* 帧里没有人：保留画面，但不画假骨架。
                  * 仍然记录本次前向耗时：无人场景下同样能对比 net（A/B 实测需要）。 */
@@ -1632,6 +1667,7 @@ static void ui_pose_source_task(void *arg)
                 s_last_pre_ms = (uint32_t)(model_stats.preprocess_us / 1000u);
                 s_last_net_ms = (uint32_t)(model_stats.infer_us / 1000u);
                 s_last_post_ms = (uint32_t)(model_stats.postprocess_us / 1000u);
+                ui_net_stats_add(s_last_net_ms);
                 s_last_valid_kp = 0u;
                 s_last_box_score = 0.0f;
             }
