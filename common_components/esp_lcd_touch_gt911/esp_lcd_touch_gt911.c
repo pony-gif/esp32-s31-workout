@@ -65,25 +65,35 @@ static const char *TAG = "gt911";
 
 /* Time the controller needs after a reset or a config write before it answers /
  * uses the new table. The reference driver waits >= 100 ms after both (10 ms was
- * measured to be too short for the reset), rounded up here. */
-#define GT911_SETTLE_MS                (200)
+ * measured to be too short for the reset).
+ * 2026-11-24: 200 -> 300 ms. 现场偶发 `transfer failed` / `clear bus failed`，
+ * 开机阶段又多了一次"模型搬 4 MB 权重到 PSRAM"的电源/总线扰动，
+ * 这里把等待放宽到 300 ms（软复位用 2 次，合计 +200 ms 开机时间），
+ * 换取控制器在供电刚稳定时不再被过早访问。 */
+#define GT911_SETTLE_MS                (300)
 #define GT911_DEFAULT_XFER_TIMEOUT_MS  (100)
 #define GT911_DEFAULT_SCL_WAIT_US      (ESP_LCD_TOUCH_GT911_SCL_WAIT_US)
 
 /* Reset and recovery. The reference driver holds RST low for 10 ms, gives the
  * controller >= 100 ms to load its panel config from flash and retries the whole
- * sequence up to 3 times; the values here are the same, rounded up. */
-#define GT911_RESET_LOW_MS             (20)
-#define GT911_DEFAULT_RESET_RELEASE_MS (200)
+ * sequence up to 3 times.
+ * 2026-11-24: RST 低电平 20 -> 50 ms、复位释放后 200 -> 500 ms：GT911 的 RST 与
+ * BOOT 键 / esptool RTS 共用 GPIO61，上电窗口里该脚电平最容易不干净，
+ * 加长低电平与释放后的等待，确保控制器真正完成内部 NVM 加载再通信。 */
+#define GT911_RESET_LOW_MS             (50)
+#define GT911_DEFAULT_RESET_RELEASE_MS (500)
 #define GT911_INT_SETTLE_MS            (10)
 #define GT911_RECOVER_ROUNDS           (3)
-#define GT911_RECOVER_RETRY_MS         (100)
+/* 恢复重试间隔 100 -> 300 ms：恢复本身会阻塞 LVGL 任务数百毫秒，
+ * 拉长间隔让总线有足够时间回到空闲，避免"恢复途中又撞上忙总线"。 */
+#define GT911_RECOVER_RETRY_MS         (300)
 
 /* Runtime transfer failures. One retry after a short back-off absorbs the case
  * where another device on the shared bus held it for longer than the transfer
- * timeout; the recovery only counts the failures a retry did not fix. */
+ * timeout; the recovery only counts the failures a retry did not fix.
+ * 2026-11-24: 退避 30 -> 100 ms（同总线上还有 ES8389 与摄像头 SCCB）。 */
 #define GT911_BUS_BUSY_RETRIES         (1)
-#define GT911_BUS_BUSY_BACKOFF_MS      (30)
+#define GT911_BUS_BUSY_BACKOFF_MS      (100)
 
 /* When the controller stops answering, LVGL still asks for a reading every
  * 15 ms. Hammering a dead device at that rate floods the console with an ERROR

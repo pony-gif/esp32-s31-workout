@@ -42,6 +42,7 @@
 #include "pose_model.h"
 #include "pose_source.h"
 #include "device_usage.h"
+#include "app_config.h"   /* APP_CFG_BOOT_SETTLE_AFTER_MODEL_MS 等开机时序参数 */
 
 #define UI_REFRESH_PERIOD_MS     100
 #define UI_DISPLAY_BUFFER_HEIGHT 160
@@ -1422,12 +1423,20 @@ void app_main(void)
 
     /* ESP-DL YOLO11n-Pose 模型加载；失败时健身 UI 自动回退到 mock 帧。
      * 放在屏幕初始化之前：模型从 flash 搬权重到 PSRAM 的突发流量若与 RGB 面板
-     * 启动窗口重叠，会拖慢 bounce 填充中断、扰乱首帧对齐。先加载完再点屏。 */
+     * 启动窗口重叠，会拖慢 bounce 填充中断、扰乱首帧对齐。先加载完再点屏。
+     *
+     * 2026-11-24：加载完再等 200 ms 才点屏。这条 4 MB 突发搬运会把电源和
+     * PSRAM/flash 总线压到最紧，紧跟其后初始化显示（尤其 GT911 触摸，它与
+     * BOOT 键/RTS 共用 GPIO61）容易撞在"刚扰动完、还没稳定"的窗口里，
+     * 表现为开机后偶发 I2C timeout / clear bus failed。 */
     const int32_t model_ret = pose_model_init();
     if (model_ret != POSE_MODEL_OK) {
         ESP_LOGW(TAG, "pose model unavailable (%d): %s; falling back to mock frames",
                  (int)model_ret, pose_model_last_error());
     }
+    ESP_LOGI(TAG, "settling %d ms after model load before starting the display/touch bring-up",
+             (int)APP_CFG_BOOT_SETTLE_AFTER_MODEL_MS);
+    vTaskDelay(pdMS_TO_TICKS(APP_CFG_BOOT_SETTLE_AFTER_MODEL_MS));
 
     app.disp = bsp_display_start_with_config(&display_cfg);
     if (!app.disp) {

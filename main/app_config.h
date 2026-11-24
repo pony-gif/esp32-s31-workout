@@ -297,6 +297,15 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * （避免真的没人时骨架永久卡在屏幕上不动）。 */
 #define APP_CFG_POSE_HOLD_FRAMES     (2u)
 
+/* 开机时序：模型加载完成后、启动显示/触摸之前的稳定延时（ms）。
+ * 2026-11-24 新增：模型会把 4 MB 权重从 flash 突发搬到 PSRAM，电源与总线在
+ * 这之后短时间内仍处于"最忙"状态；紧接着初始化 RGB LCD 与 GT911（GT911 的
+ * RST 与 BOOT 键 / esptool RTS 共用 GPIO61）容易撞出偶发 I2C timeout。
+ * 用户明确表示"开机慢几百 ms 没事"，这里给足 300 ms。 */
+#ifndef APP_CFG_BOOT_SETTLE_AFTER_MODEL_MS
+#define APP_CFG_BOOT_SETTLE_AFTER_MODEL_MS (300u)
+#endif
+
 /* ---- 骨架插帧（体感提速，不改推理）----------------------------------
  * 推理 3 fps（每帧 332 ms），但 LVGL 定时器 15 fps（66 ms）。
  * 用最近两帧关键点的位移速度做**有限外推**，把骨架画到"当前时刻应在的位置"，

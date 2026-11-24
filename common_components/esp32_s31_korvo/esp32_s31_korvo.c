@@ -625,7 +625,7 @@ esp_err_t bsp_led_clear(void)
  * fine in that situation, so the driver saw a timeout that had nothing to do with
  * it - and, worse, a failure that looked like a wedge. */
 #define BSP_TOUCH_I2C_XFER_TIMEOUT_MS  (1000)
-#define BSP_TOUCH_RESET_RELEASE_MS     (200)         /* the driver's own default, the reference wants >= 100 ms */
+#define BSP_TOUCH_RESET_RELEASE_MS     (500)         /* 2026-11-24: 200 -> 500 ms（与驱动默认一致；复位释放到首次通信的等待） */
 #define BSP_TOUCH_BRINGUP_ATTEMPTS     (3)           /* the reference retries the cold reset 3 times */
 #define BSP_TOUCH_BRINGUP_RETRY_MS     (100)         /* back-off before the same strap is tried again */
 #define BSP_TOUCH_RECOVER_AFTER_FAILURES (5)         /* failed transfers in a row that make the driver reset the controller */
