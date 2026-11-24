@@ -42,11 +42,13 @@ typedef struct {
     uint32_t hist_pos;
 
     /* 自适应 EMA 状态：ema 是平滑后的坐标，ema_dev 是该点「近期典型偏差」
-     * （|新值 - ema| 的滑动平均），用于 Hampel 离群判定与速度自适应。 */
+     * （|新值 - ema| 的滑动平均），用于 Hampel 离群判定与速度自适应。
+     * ema_reject：连续被判离群的帧数，超过上限后强制接受，避免"钉死"。 */
     float    ema[APP_KP_COUNT][2];
     float    ema_dev[APP_KP_COUNT];
     uint8_t  ema_ok[APP_KP_COUNT];
     uint8_t  ema_dev_ok[APP_KP_COUNT];
+    uint8_t  ema_reject[APP_KP_COUNT];
 
     float    scale_px_per_cm;
     uint8_t  scale_fixed;                /* 标定成功后固定，不再随帧变化 */

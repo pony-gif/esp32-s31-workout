@@ -347,6 +347,13 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * 典型偏差会跟着动作幅度自适应，所以不会把真实的深蹲/挥手误判成离群。 */
 #define APP_CFG_FILTER_OUTLIER_K         (3.0f)    /* 单位: 倍；偏差超过 K 倍典型偏差 */
 #define APP_CFG_FILTER_OUTLIER_MIN_PX    (12.0f)   /* 单位: px；且至少超过这个像素才判离群 */
+/* 连续被拒多少帧后**强制接受**（2026-11-24 修复"关键点定死在某个坐标"）：
+ * 只靠"离群就丢弃、且不更新典型偏差"会死锁 —— 静止久了 ema_dev 很小（阈值≈13 px），
+ * 一旦真的开始做动作（每帧 24~40 px）就每帧都被判离群、被丢弃、ema 不动，
+ * 于是 dev 永远那么大、永远被拒 → 关键点"钉"在原坐标。
+ * 现在允许最多被拒 MAX_REJECT 帧，之后强制接受并把典型偏差重估为该次位移
+ * （说明这是真实运动，不是错点）。单帧错点仍然会被挡住（它只错 1 帧）。 */
+#define APP_CFG_FILTER_OUTLIER_MAX_REJECT (1u)     /* 单位: 帧；连续被拒超过它就强制接受 */
 
 #ifndef APP_CFG_EVAL_SMOOTH_ENABLED
 /* 3~4 fps 实测下窗口 5 帧 = 1.2~1.7 s 延迟：骨架已经蹲到底，角度还停在半路，

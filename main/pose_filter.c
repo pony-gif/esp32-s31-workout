@@ -143,6 +143,7 @@ static void pf_ema(pose_filter_t *s, float xy[APP_KP_COUNT][2], uint8_t ok[APP_K
             s->ema_ok[id] = 1u;
             s->ema_dev[id] = 0.0f;
             s->ema_dev_ok[id] = 0u;
+            s->ema_reject[id] = 0u;
             continue;
         }
 
@@ -150,14 +151,24 @@ static void pf_ema(pose_filter_t *s, float xy[APP_KP_COUNT][2], uint8_t ok[APP_K
         const float dy = xy[id][1] - s->ema[id][1];
         const float dev = sqrtf(dx * dx + dy * dy);
 
-        /* 1) Hampel 离群剔除（需要先有 2 帧以上的典型偏差估计） */
+        /* 1) Hampel 离群剔除（需要先有 2 帧以上的典型偏差估计）
+         *    连续被拒超过 MAX_REJECT 帧 → 判定为"真实运动开始"，强制接受并重估典型偏差，
+         *    否则会出现死锁：静止久了阈值很小，一运动就每帧被拒、ema 不动、dev 永远大。 */
         if (s->ema_dev_ok[id] != 0u) {
             const float thr = APP_CFG_FILTER_OUTLIER_K * s->ema_dev[id] +
                               APP_CFG_FILTER_OUTLIER_MIN_PX;
             if (dev > thr) {
-                xy[id][0] = s->ema[id][0];   /* 丢弃本帧该点，保持平滑值 */
-                xy[id][1] = s->ema[id][1];
-                continue;                    /* 不更新 dev：别让错点把典型偏差带偏 */
+                if (s->ema_reject[id] < APP_CFG_FILTER_OUTLIER_MAX_REJECT) {
+                    s->ema_reject[id]++;
+                    xy[id][0] = s->ema[id][0];   /* 丢弃本帧该点，保持平滑值 */
+                    xy[id][1] = s->ema[id][1];
+                    continue;                    /* 不更新 dev：别让单帧错点带偏典型偏差 */
+                }
+                /* 已被连续拒绝够多次：这次认为是真实运动，重置典型偏差后放行 */
+                s->ema_dev[id] = dev;
+                s->ema_reject[id] = 0;
+            } else {
+                s->ema_reject[id] = 0;
             }
         }
 
@@ -262,6 +273,7 @@ uint8_t pose_filter_run(pose_filter_t *s, const pose_frame_t *in,
          * 表现为"人已经动了，骨架还挂在原处慢慢追"。 */
         memset(s->ema_ok, 0, sizeof(s->ema_ok));
         memset(s->ema_dev_ok, 0, sizeof(s->ema_dev_ok));
+        memset(s->ema_reject, 0, sizeof(s->ema_reject));
     }
     s->last_ts_ms = in->timestamp_ms;
 
