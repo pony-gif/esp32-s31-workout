@@ -41,10 +41,12 @@ typedef struct {
     uint32_t hist_len;
     uint32_t hist_pos;
 
-    /* EMA 平滑状态（一阶指数移动平均）。只在 ok 的点上更新，
-     * 未通过置信度的点沿用上一次的值，避免抖动/闪烁。 */
+    /* 自适应 EMA 状态：ema 是平滑后的坐标，ema_dev 是该点「近期典型偏差」
+     * （|新值 - ema| 的滑动平均），用于 Hampel 离群判定与速度自适应。 */
     float    ema[APP_KP_COUNT][2];
+    float    ema_dev[APP_KP_COUNT];
     uint8_t  ema_ok[APP_KP_COUNT];
+    uint8_t  ema_dev_ok[APP_KP_COUNT];
 
     float    scale_px_per_cm;
     uint8_t  scale_fixed;                /* 标定成功后固定，不再随帧变化 */

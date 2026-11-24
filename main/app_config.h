@@ -312,10 +312,29 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #ifndef APP_CFG_EVAL_EMA_ENABLED
 /* 一阶指数移动平均（EMA）：3~4 fps 下 5 帧窗口平均会带来 1.2~1.7 s 延迟，
  * 骨架看着"慢半拍"；EMA 的延迟约 1 帧（0.3 s），既压得住 YOLO ±10 px 的抖动，
- * 又不会让动作拖影。alpha 越大越跟手、越小越平滑（0.4 很滑 / 0.8 很跟手）。 */
+ * 又不会让动作拖影。 */
 #define APP_CFG_EVAL_EMA_ENABLED         (1u)      /* 步骤 4'：EMA 平滑（默认开） */
 #endif
-#define APP_CFG_FILTER_EMA_ALPHA         (0.60f)   /* 单位: 无量纲；EMA 新值权重 */
+/* ---- 自适应 EMA（One-Euro 思路）----------------------------------------
+ * 固定 alpha 有个绕不过去的矛盾：alpha 小则静止时稳、快速动作拖影；
+ * alpha 大则跟手、静止时抖。这里改成**按速度自适应**：
+ *   静止（< SPEED_LO）  -> alpha_min，强平滑，抹掉 ±5 px 抖动
+ *   快速（> SPEED_HI）  -> alpha_max，几乎直通，深蹲/挥手不拖影
+ * 中间线性过渡。
+ * alpha 还要按帧间隔做时间归一化：3 fps 与掉帧到 1 fps 时，
+ * 同样的 alpha 意味着完全不同的时间常数，必须换算成「等效 dt」。 */
+#define APP_CFG_FILTER_EMA_ALPHA_MIN     (0.25f)   /* 静止时的新值权重（越小越稳） */
+#define APP_CFG_FILTER_EMA_ALPHA_MAX     (0.95f)   /* 快速时的新值权重（越大越跟手） */
+#define APP_CFG_FILTER_EMA_SPEED_LO      (20.0f)   /* 单位: px/s；低于此视为静止 */
+#define APP_CFG_FILTER_EMA_SPEED_HI      (250.0f)  /* 单位: px/s；高于此视为快速（深蹲膝点约 90~180） */
+#define APP_CFG_FILTER_EMA_REF_MS        (332u)    /* 单位: ms；时间归一化基准（≈本机一帧） */
+/* ---- 离群点剔除（Hampel）----------------------------------------------
+ * 单帧错点如果只靠"限幅拉回"，连续错几帧就会被慢慢拖过去。
+ * 这里用「偏差 > K × 该点近期典型偏差 + 最小像素」判定为离群，直接丢弃该点本帧
+ * （保持 EMA 位置），比硬限幅更早、更彻底地挡住错点。
+ * 典型偏差会跟着动作幅度自适应，所以不会把真实的深蹲/挥手误判成离群。 */
+#define APP_CFG_FILTER_OUTLIER_K         (3.0f)    /* 单位: 倍；偏差超过 K 倍典型偏差 */
+#define APP_CFG_FILTER_OUTLIER_MIN_PX    (12.0f)   /* 单位: px；且至少超过这个像素才判离群 */
 
 #ifndef APP_CFG_EVAL_SMOOTH_ENABLED
 /* 3~4 fps 实测下窗口 5 帧 = 1.2~1.7 s 延迟：骨架已经蹲到底，角度还停在半路，

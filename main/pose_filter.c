@@ -109,13 +109,31 @@ static void pf_jump_limit(pose_filter_t *s, const pose_frame_t *in,
     (void)in;
 }
 
-/* 一阶指数移动平均：out = alpha*new + (1-alpha)*old。
- * 延迟约 1 帧（3 fps 下 0.3 s），足以压住 YOLO 在 240x240 上的 ±10 px 抖动，
- * 又不像 5 帧窗口平均那样让人物"慢半拍"。 */
-static void pf_ema(pose_filter_t *s, float xy[APP_KP_COUNT][2], uint8_t ok[APP_KP_COUNT])
+/* 自适应 EMA + Hampel 离群剔除（本文件滤波链的最后一级，也是观感最关键的一级）。
+ *
+ * 固定 alpha 的矛盾：alpha 小 → 静止稳但快速动作拖影；alpha 大 → 跟手但静止抖。
+ * 这里三个机制同时上：
+ *   1) 离群剔除：|new - ema| > K × 该点近期典型偏差 + 最小像素 → 丢弃该帧该点，
+ *      保持 ema 不变。挡住 YOLO 单帧错点，比"限幅拉回"更早、更彻底
+ *      （限幅是拉回，错点会一直把你往错误方向拽；剔除是完全不信这一帧）。
+ *   2) 速度自适应：用 |new - ema| / dt 估该点当前速度（px/s），
+ *      静止 → alpha_min（强平滑，抹掉 ±5 px 抖动）；快速 → alpha_max（几乎直通）。
+ *   3) 时间归一化：alpha 是"每 332 ms 一次"的系数，掉帧到 2 s 时同样的 alpha
+ *      等于极强平滑 → 用 1-(1-a)^(dt/REF) 换算成等效值，掉帧时自动更跟手。
+ */
+static void pf_ema(pose_filter_t *s, float xy[APP_KP_COUNT][2], uint8_t ok[APP_KP_COUNT],
+                   uint32_t dt_ms)
 {
-    const float a = APP_CFG_FILTER_EMA_ALPHA;
-    const float b = 1.0f - a;
+    if (dt_ms == 0u) {
+        dt_ms = APP_CFG_FILTER_EMA_REF_MS;
+    }
+    const float dt_s = (float)dt_ms * 0.001f;
+    const float dt_ratio = (float)dt_ms / (float)APP_CFG_FILTER_EMA_REF_MS;
+    const float a_min = APP_CFG_FILTER_EMA_ALPHA_MIN;
+    const float a_max = APP_CFG_FILTER_EMA_ALPHA_MAX;
+    const float v_lo = APP_CFG_FILTER_EMA_SPEED_LO;
+    const float v_hi = APP_CFG_FILTER_EMA_SPEED_HI;
+
     for (uint32_t id = 0u; id < APP_KP_COUNT; ++id) {
         if (ok[id] == 0u) {
             continue;   /* 本帧不可用的点保持上一次 EMA 值，下帧再继续 */
@@ -124,12 +142,52 @@ static void pf_ema(pose_filter_t *s, float xy[APP_KP_COUNT][2], uint8_t ok[APP_K
             s->ema[id][0] = xy[id][0];
             s->ema[id][1] = xy[id][1];
             s->ema_ok[id] = 1u;
+            s->ema_dev[id] = 0.0f;
+            s->ema_dev_ok[id] = 0u;
             continue;
         }
-        s->ema[id][0] = a * xy[id][0] + b * s->ema[id][0];
-        s->ema[id][1] = a * xy[id][1] + b * s->ema[id][1];
+
+        const float dx = xy[id][0] - s->ema[id][0];
+        const float dy = xy[id][1] - s->ema[id][1];
+        const float dev = sqrtf(dx * dx + dy * dy);
+
+        /* 1) Hampel 离群剔除（需要先有 2 帧以上的典型偏差估计） */
+        if (s->ema_dev_ok[id] != 0u) {
+            const float thr = APP_CFG_FILTER_OUTLIER_K * s->ema_dev[id] +
+                              APP_CFG_FILTER_OUTLIER_MIN_PX;
+            if (dev > thr) {
+                xy[id][0] = s->ema[id][0];   /* 丢弃本帧该点，保持平滑值 */
+                xy[id][1] = s->ema[id][1];
+                continue;                    /* 不更新 dev：别让错点把典型偏差带偏 */
+            }
+        }
+
+        /* 2) 速度自适应 alpha（px/s） */
+        const float speed = (dt_s > 1e-6f) ? (dev / dt_s) : dev;
+        float t = (speed - v_lo) / (v_hi - v_lo);
+        if (t < 0.0f) { t = 0.0f; }
+        if (t > 1.0f) { t = 1.0f; }
+        float a = a_min + (a_max - a_min) * t;
+
+        /* 3) 时间归一化：a_eff = 1 - (1-a)^(dt/REF)；
+         *    dt = REF 时等于原 alpha，掉帧时自动增大（更跟手，不糊住）。 */
+        a = 1.0f - powf(1.0f - a, dt_ratio);
+        if (a < 0.05f) { a = 0.05f; }
+        if (a > 1.0f)  { a = 1.0f; }
+
+        s->ema[id][0] += a * dx;
+        s->ema[id][1] += a * dy;
         xy[id][0] = s->ema[id][0];
         xy[id][1] = s->ema[id][1];
+
+        /* 4) 更新该点的"典型偏差"（慢跟，0.7/0.3）：
+         *    正常动作幅度变化时它会跟着变大，所以不会把深蹲误判成离群。 */
+        if (s->ema_dev_ok[id] == 0u) {
+            s->ema_dev[id] = dev;
+            s->ema_dev_ok[id] = 1u;
+        } else {
+            s->ema_dev[id] = 0.7f * s->ema_dev[id] + 0.3f * dev;
+        }
     }
 }
 
@@ -205,6 +263,7 @@ uint8_t pose_filter_run(pose_filter_t *s, const pose_frame_t *in,
         /* EMA 历史也作废：否则会拿 1 秒前的旧位置继续做平滑，
          * 表现为"人已经动了，骨架还挂在原处慢慢追"。 */
         memset(s->ema_ok, 0, sizeof(s->ema_ok));
+        memset(s->ema_dev_ok, 0, sizeof(s->ema_dev_ok));
     }
     s->last_ts_ms = in->timestamp_ms;
 
@@ -249,8 +308,9 @@ uint8_t pose_filter_run(pose_filter_t *s, const pose_frame_t *in,
 #endif
 #if APP_CFG_EVAL_EMA_ENABLED
     /* EMA 放在限幅之后：先把单帧跳变截断，再做时间平滑，
-     * 两者串联才能在 3~4 fps 下既稳又不"钉死"。 */
-    pf_ema(s, xy, ok);
+     * 两者串联才能在 3~4 fps 下既稳又不"钉死"。
+     * 传入本帧间隔 gap：alpha 要按 dt 做时间归一化，掉帧时自动更跟手。 */
+    pf_ema(s, xy, ok, gap);
 #endif
 #endif /* APP_CFG_EVAL_FILTER_ENABLED */
 
