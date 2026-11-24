@@ -51,7 +51,14 @@ extern "C" {
 #define BSP_LCD_HSYNC_FRONT_PORCH     (40)
 #define BSP_LCD_VSYNC_PULSE_WIDTH     (3)
 #define BSP_LCD_VSYNC_BACK_PORCH      (32)
-#define BSP_LCD_VSYNC_FRONT_PORCH     (13)
+#define BSP_LCD_VSYNC_FRONT_PORCH     (168)   /* 单位: 行；[PROJECT TWEAK 2026-11-24]
+                                              * 原值 13。只拉长 V 消隐把刷新率从
+                                              * 30e6/(976*528)=58.2Hz 降到
+                                              * 30e6/(976*683)=45.0Hz，PCLK/H 时序/
+                                              * 采样沿全不变（相当于每帧多扫 155 行空行）。
+                                              * 目的：bounce 读 PSRAM 从 44.7 降到
+                                              * 34.6 MB/s，缓解与推理争用（docs §15.23
+                                              * 方案 A / §15.25 P-1）。 */
 
 #define BSP_LCD_ROTATION_DEFAULT      ESP_LV_ADAPTER_ROTATE_0
 #define BSP_LCD_TEAR_AVOID_MODE       ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB

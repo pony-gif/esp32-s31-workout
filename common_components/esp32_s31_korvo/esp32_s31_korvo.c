@@ -1356,6 +1356,13 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_config_t *config)
          * PSRAM so it does not consume scarce internal RAM. (The Kconfig option
          * is not wired into the adapter default config, so set it explicitly.) */
         adapter_config.stack_in_psram = true;
+        /* [PROJECT TWEAK 2026-11-24 · 已回滚] 这里曾把 tick_period_ms 改成 5，
+         * 目的是降低 esp_timer 的唤醒频率。实测无效：esp_timer 占用从 36.9% 只变到
+         * 36.0%（训练页），主界面在 lvgl=0.7% 时它仍是 35.0%（docs §15.26）。
+         * 说明那 35% 与 LVGL tick 无关，更像是
+         * CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER 自身（每
+         * APP_CFG_USAGE_LOG_PERIOD_MS 采样一次计量）的开销。
+         * 保持适配器默认的 1 ms tick。 */
         ret = esp_lv_adapter_init(&adapter_config);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "LVGL adapter init failed (%s)", esp_err_to_name(ret));
