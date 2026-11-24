@@ -51,23 +51,17 @@ extern "C" {
 #define BSP_LCD_HSYNC_FRONT_PORCH     (40)
 #define BSP_LCD_VSYNC_PULSE_WIDTH     (3)
 #define BSP_LCD_VSYNC_BACK_PORCH      (32)
-#define BSP_LCD_VSYNC_FRONT_PORCH     (168)   /* 单位: 行；[PROJECT TWEAK 2026-11-24]
-                                              * 原值 13。只拉长 V 消隐把刷新率从
-                                              * 30e6/(976*528)=58.2Hz 降到
-                                              * 30e6/(976*683)=45.0Hz，PCLK/H 时序/
-                                              * 采样沿全不变（相当于每帧多扫 155 行空行）。
-                                              * 目的：bounce 读 PSRAM 从 44.7 降到
-                                              * 34.6 MB/s，缓解与推理争用（docs §15.23
-                                              * 方案 A / §15.25 P-1）。
-                                              *
-                                              * 注：2026-11-24 曾尝试再降到 40.0Hz
-                                              * （本值 253，V total 768），但编译在
-                                              * CMake 配置阶段僵死（连续 3 次无进展，
-                                              * 非代码问题），实验未完成，已回滚到 168。
-                                              * 若日后重试：改 253 -> 30e6/(976*768)
-                                              * = 40.0 Hz，bounce 30.7 MB/s；风险是
-                                              * 部分面板最低刷新率约 45~50Hz，低于此
-                                              * 可能时序失锁（横纹/画面缓慢滚动）。 */
+#define BSP_LCD_VSYNC_FRONT_PORCH     (253)   /* 单位: 行；[PROJECT TWEAK 2026-11-24 二轮]
+                                              * 原值 13（58.2Hz），一轮改 168（45.0Hz），
+                                              * 本轮再改 253：
+                                              *   30e6/(976*768) = 40.0 Hz
+                                              * PCLK/H 时序/采样沿全不变，只是每帧多扫
+                                              * 240 行空行。bounce 读 PSRAM 34.6 -> 30.7
+                                              * MB/s（-11%）。
+                                              * 风险：部分 800x480 面板最低刷新率约
+                                              * 45~50Hz，低于此可能 source driver 时序
+                                              * 失锁（表现为横纹 / 画面缓慢上下滚动）。
+                                              * 回退：本值改回 168（45Hz）或 13（58.2Hz）。 */
 
 #define BSP_LCD_ROTATION_DEFAULT      ESP_LV_ADAPTER_ROTATE_0
 #define BSP_LCD_TEAR_AVOID_MODE       ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB
