@@ -20,6 +20,12 @@
 #include "esp_timer.h"
 #include "pose_model.h"
 
+#include <stdio.h>
+#include <string.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 static const char *TAG = "device_usage";
 static esp_timer_handle_t s_timer;
 
@@ -113,10 +119,150 @@ void device_usage_print_periodic(void)
     s_last_psram_min = psram_min;
 }
 
+/* ---- CPU 占用（按核）-----------------------------------------------
+ * FreeRTOS SMP 给每个核各建一个空闲任务（固定绑核，名字都是 "IDLE"），
+ * 因此「本窗口内该核 IDLE 任务的运行时长 / 窗口时长」就是该核的空闲率，
+ * 使用率 = 100% - 空闲率。
+ *
+ * 为什么不用「按 xCoreID 汇总各任务时间」：工程里有多个无亲和性任务
+ * （factory_audio / factory_camera / factory_net / factory_uvc …），它们在
+ * 两个核之间会迁移，uxTaskGetSystemState 只给出全局累计时间，无法拆核；
+ * 而 IDLE 任务天然绑核，是唯一可靠的「每核」基准。
+ *
+ * 依赖 sdkconfig：
+ *   CONFIG_FREERTOS_USE_TRACE_FACILITY=y               （uxTaskGetSystemState）
+ *   CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y          （ulRunTimeCounter）
+ *   CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y   （计数单位 = us）
+ * 采样窗口 = APP_CFG_USAGE_LOG_PERIOD_MS（10 s）：窗口再短会因为迁移抖动。
+ * 诊断成本：每次任务切换多一次 esp_timer 读取（kHZ=1000 下约 1~2% CPU）。
+ * ---------------------------------------------------------------- */
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_USE_TRACE_FACILITY
+#define CPU_STAT_MAX_TASKS  (32)
+#define CPU_STAT_TOP_N      (4)
+
+typedef struct {
+    const char *name;
+    uint32_t    us;
+} cpu_top_t;
+
+static TaskHandle_t s_cpu_prev_handle[CPU_STAT_MAX_TASKS];
+static uint32_t     s_cpu_prev_runtime[CPU_STAT_MAX_TASKS];
+static UBaseType_t  s_cpu_prev_count;
+static uint32_t     s_cpu_prev_us;
+static int          s_cpu_primed;
+
+/* 保存当前快照，供下一个窗口做差。 */
+static void cpu_stat_snapshot(const TaskStatus_t *st, UBaseType_t count, uint32_t now)
+{
+    s_cpu_prev_count = count;
+    for (UBaseType_t i = 0; i < count; i++) {
+        s_cpu_prev_handle[i] = st[i].xHandle;
+        s_cpu_prev_runtime[i] = (uint32_t)st[i].ulRunTimeCounter;
+    }
+    s_cpu_prev_us = now;
+}
+
+static void cpu_usage_log(void)
+{
+    static TaskStatus_t s_status[CPU_STAT_MAX_TASKS];
+    const uint32_t now = (uint32_t)esp_timer_get_time();
+    const UBaseType_t count = uxTaskGetSystemState(s_status, CPU_STAT_MAX_TASKS, NULL);
+
+    if (!s_cpu_primed || now <= s_cpu_prev_us) {
+        cpu_stat_snapshot(s_status, count, now);
+        s_cpu_primed = 1;
+        return;
+    }
+
+    const uint32_t window = now - s_cpu_prev_us;
+    uint32_t idle_us[2] = {0u, 0u};
+    /* 每个核各有一个空闲任务且固定绑核。TaskStatus_t 在 IDF 里没有 xCoreID
+     * 字段（未开 configTASKLIST_INCLUDE_COREID），而两个 IDLE 任务同名，
+     * 所以只能拿句柄来区分它们各自属于哪个核。 */
+    const TaskHandle_t idle_h[2] = {
+        xTaskGetIdleTaskHandleForCore(0),
+        xTaskGetIdleTaskHandleForCore(1),
+    };
+    if (idle_h[0] == NULL || idle_h[1] == NULL) {
+        ESP_LOGW(TAG, "[cpu] idle task handle not found (core0=%p core1=%p)",
+                 (void *)idle_h[0], (void *)idle_h[1]);
+        cpu_stat_snapshot(s_status, count, now);
+        return;
+    }
+    cpu_top_t top[CPU_STAT_TOP_N] = {{0}};
+
+    for (UBaseType_t i = 0; i < count; i++) {
+        uint32_t prev_rt = 0u;
+        int found = 0;
+        for (UBaseType_t j = 0; j < s_cpu_prev_count; j++) {
+            if (s_cpu_prev_handle[j] == s_status[i].xHandle) {
+                prev_rt = s_cpu_prev_runtime[j];
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            continue;   /* 窗口内新建的任务，这一轮不参与统计 */
+        }
+        const uint32_t delta = (uint32_t)s_status[i].ulRunTimeCounter - prev_rt;
+        const char *name = (s_status[i].pcTaskName != NULL) ? s_status[i].pcTaskName : "?";
+
+        if (s_status[i].xHandle == idle_h[0]) {
+            idle_us[0] += delta;            /* core0 空闲时长 */
+            continue;                       /* 空闲任务不参与 top 排名 */
+        }
+        if (s_status[i].xHandle == idle_h[1]) {
+            idle_us[1] += delta;            /* core1 空闲时长 */
+            continue;
+        }
+
+        for (int k = 0; k < CPU_STAT_TOP_N; k++) {
+            if (delta > top[k].us) {
+                for (int m = CPU_STAT_TOP_N - 1; m > k; m--) {
+                    top[m] = top[m - 1];
+                }
+                top[k].name = name;
+                top[k].us = delta;
+                break;
+            }
+        }
+    }
+
+    cpu_stat_snapshot(s_status, count, now);
+    if (window == 0u) {
+        return;
+    }
+
+    const float core0 = 100.0f - (100.0f * (float)idle_us[0] / (float)window);
+    const float core1 = 100.0f - (100.0f * (float)idle_us[1] / (float)window);
+
+    char tops[176];
+    size_t off = 0;
+    for (int k = 0; k < CPU_STAT_TOP_N && top[k].name != NULL; k++) {
+        const int w = snprintf(tops + off, sizeof(tops) - off, "%s%s=%.1f%%",
+                               (k == 0 ? "" : " "), top[k].name,
+                               (double)(100.0f * (float)top[k].us / (float)window));
+        if (w <= 0 || (size_t)w >= sizeof(tops) - off) {
+            off = sizeof(tops) - 1u;
+            break;
+        }
+        off += (size_t)w;
+    }
+    tops[off] = '\0';
+
+    ESP_LOGI(TAG, "[cpu] core0=%.1f%% core1=%.1f%% (win=%u ms) | top: %s",
+             (double)core0, (double)core1, (unsigned)(window / 1000u), tops);
+}
+#endif /* CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_USE_TRACE_FACILITY */
+
 static void usage_timer_cb(void *arg)
 {
     (void)arg;
     device_usage_print_periodic();
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_USE_TRACE_FACILITY
+    /* 每核占用：以两个 IDLE 任务的运行时长反推（见 cpu_usage_log 注释）。 */
+    cpu_usage_log();
+#endif
 #if CONFIG_IDF_TARGET_ESP32S31
     /* bounce 相位诊断（见 esp_lcd override）：期望 eof=fb_size/bb_size（2 行 bounce 时为
      * 240）、pos 每帧回到 0 或 <= 1 个 bounce 缓冲、anchors 随 frames 同步增长。 */

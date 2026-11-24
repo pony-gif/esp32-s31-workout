@@ -1,4 +1,4 @@
-﻿# This file was generated using idf.py save-defconfig or menuconfig [D] key. It can be edited manually.
+# This file was generated using idf.py save-defconfig or menuconfig [D] key. It can be edited manually.
 # Espressif IoT Development Framework (ESP-IDF) 6.1.0 Project Minimal Configuration
 #
 # default:
@@ -98,3 +98,8 @@ CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
 CONFIG_BT_NIMBLE_GATT_CLIENT=n
 # 鎺у埗鍣? 鍗曢摼璺ā寮? 鍑忓皯 LL 缁撴瀯鍗犵敤
 CONFIG_BT_CTRL_MULTI_LINK_ENABLED=n
+
+# CPU 占用诊断（按核 IDLE 计时反推）：tools 打开后可读 [cpu] 日志。
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
