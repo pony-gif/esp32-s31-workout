@@ -663,7 +663,11 @@ static uint8_t ui_pose_interp(uint32_t now_ms)
     if (age == 0u) {
         return 1u;
     }
-    const float k = (float)age / (float)dt;
+    /* 外推强度降到 0.5：只走一半时间，宁可看着"慢一点"也不要过冲。
+     * 配合下面的死区/上限，静止时基本完全不外推。 */
+    const float k = ((float)age / (float)dt) * APP_CFG_POSE_EXTRAP_GAIN;
+    const float lo2 = APP_CFG_POSE_EXTRAP_DEADBAND_PX * APP_CFG_POSE_EXTRAP_DEADBAND_PX;
+    const float hi2 = APP_CFG_POSE_EXTRAP_MAX_STEP_PX * APP_CFG_POSE_EXTRAP_MAX_STEP_PX;
     for (uint32_t i = 0u; i < APP_KP_COUNT; ++i) {
         const float px = s_prev_frame.kp[i].x;
         const float py = s_prev_frame.kp[i].y;
@@ -672,8 +676,16 @@ static uint8_t ui_pose_interp(uint32_t now_ms)
         if (px <= 0.0f || py <= 0.0f || cx <= 0.0f || cy <= 0.0f) {
             continue;   /* 上一帧或当前帧该点无效：不外推 */
         }
-        s_draw_frame.kp[i].x = cx + (cx - px) * k;
-        s_draw_frame.kp[i].y = cy + (cy - py) * k;
+        const float dx = cx - px;
+        const float dy = cy - py;
+        const float step2 = dx * dx + dy * dy;
+        /* 静止抖动（< 死区）与错点跳变（> 上限）都不外推：
+         * 前者是"把噪声当速度"的元凶，后者是"把错点拖出去"的元凶。 */
+        if (step2 < lo2 || step2 > hi2) {
+            continue;
+        }
+        s_draw_frame.kp[i].x = cx + dx * k;
+        s_draw_frame.kp[i].y = cy + dy * k;
     }
 #else
     (void)now_ms;

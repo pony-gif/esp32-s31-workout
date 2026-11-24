@@ -127,12 +127,11 @@ static void pf_ema(pose_filter_t *s, float xy[APP_KP_COUNT][2], uint8_t ok[APP_K
     if (dt_ms == 0u) {
         dt_ms = APP_CFG_FILTER_EMA_REF_MS;
     }
-    const float dt_s = (float)dt_ms * 0.001f;
     const float dt_ratio = (float)dt_ms / (float)APP_CFG_FILTER_EMA_REF_MS;
     const float a_min = APP_CFG_FILTER_EMA_ALPHA_MIN;
     const float a_max = APP_CFG_FILTER_EMA_ALPHA_MAX;
-    const float v_lo = APP_CFG_FILTER_EMA_SPEED_LO;
-    const float v_hi = APP_CFG_FILTER_EMA_SPEED_HI;
+    const float s_lo = APP_CFG_FILTER_STEP_LO_PX;
+    const float s_hi = APP_CFG_FILTER_STEP_HI_PX;
 
     for (uint32_t id = 0u; id < APP_KP_COUNT; ++id) {
         if (ok[id] == 0u) {
@@ -162,9 +161,8 @@ static void pf_ema(pose_filter_t *s, float xy[APP_KP_COUNT][2], uint8_t ok[APP_K
             }
         }
 
-        /* 2) 速度自适应 alpha（px/s） */
-        const float speed = (dt_s > 1e-6f) ? (dev / dt_s) : dev;
-        float t = (speed - v_lo) / (v_hi - v_lo);
+        /* 2) 速度自适应 alpha：用「每帧位移 px」分段（不用 px/s，见 app_config.h 说明） */
+        float t = (dev - s_lo) / (s_hi - s_lo);
         if (t < 0.0f) { t = 0.0f; }
         if (t > 1.0f) { t = 1.0f; }
         float a = a_min + (a_max - a_min) * t;

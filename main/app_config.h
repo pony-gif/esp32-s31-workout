@@ -308,6 +308,15 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
 #define APP_CFG_POSE_EXTRAP_MAX_MS      (300u)  /* 单位: ms；[可调] 最大外推时长 */
 #define APP_CFG_POSE_INTERP_MIN_DT_MS   (30u)   /* 单位: ms；两帧间隔小于它不估速度 */
 #define APP_CFG_POSE_INTERP_MAX_DT_MS   (1500u) /* 单位: ms；间隔大于它视为掉帧，不外推 */
+/* 噪声门限（2026-11-24 修复"插帧把抖动放大成乱飘"）：
+ * 静止时相邻两帧的位移主要来自 YOLO 噪声（±3~6 px），如果照样外推，
+ * 就会把噪声乘上 k 倍变成肉眼可见的"飘"。三道保护：
+ *   1) 位移 < 死区      -> 视为静止抖动，**一律不外推**（直接画当前帧）
+ *   2) 位移 > 上限      -> 多半是错点/跳变，也不外推（交给滤波层）
+ *   3) 外推强度 0.5     -> 只走一半时间，宁可慢一点也不要过冲。 */
+#define APP_CFG_POSE_EXTRAP_DEADBAND_PX (4.0f)  /* 单位: px；小于它不外推 */
+#define APP_CFG_POSE_EXTRAP_MAX_STEP_PX (45.0f) /* 单位: px；大于它视为错点，不外推 */
+#define APP_CFG_POSE_EXTRAP_GAIN        (0.5f)  /* 单位: 无量纲；外推强度(0~1) */
 
 #ifndef APP_CFG_EVAL_EMA_ENABLED
 /* 一阶指数移动平均（EMA）：3~4 fps 下 5 帧窗口平均会带来 1.2~1.7 s 延迟，
@@ -324,9 +333,12 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * alpha 还要按帧间隔做时间归一化：3 fps 与掉帧到 1 fps 时，
  * 同样的 alpha 意味着完全不同的时间常数，必须换算成「等效 dt」。 */
 #define APP_CFG_FILTER_EMA_ALPHA_MIN     (0.25f)   /* 静止时的新值权重（越小越稳） */
-#define APP_CFG_FILTER_EMA_ALPHA_MAX     (0.95f)   /* 快速时的新值权重（越大越跟手） */
-#define APP_CFG_FILTER_EMA_SPEED_LO      (20.0f)   /* 单位: px/s；低于此视为静止 */
-#define APP_CFG_FILTER_EMA_SPEED_HI      (250.0f)  /* 单位: px/s；高于此视为快速（深蹲膝点约 90~180） */
+#define APP_CFG_FILTER_EMA_ALPHA_MAX     (0.85f)   /* 快速时的新值权重（0.95 太直通，会把残余噪声透传，2026-11-24 下调） */
+/* 分段依据用「每帧位移 px」而不是 px/s：
+ * px/s 在 dt 异常（掉帧后的重复帧、时间戳抖动）时会虚高几十倍，
+ * 直接冲到 alpha_max，平滑等于失效 —— 现场表现就是"骨架乱飘"。 */
+#define APP_CFG_FILTER_STEP_LO_PX        (2.5f)    /* 单位: px/帧；低于此视为静止 */
+#define APP_CFG_FILTER_STEP_HI_PX        (25.0f)   /* 单位: px/帧；高于此视为快速（深蹲膝点 30~60） */
 #define APP_CFG_FILTER_EMA_REF_MS        (332u)    /* 单位: ms；时间归一化基准（≈本机一帧） */
 /* ---- 离群点剔除（Hampel）----------------------------------------------
  * 单帧错点如果只靠"限幅拉回"，连续错几帧就会被慢慢拖过去。
