@@ -51,20 +51,18 @@ extern "C" {
 #define BSP_LCD_HSYNC_FRONT_PORCH     (40)
 #define BSP_LCD_VSYNC_PULSE_WIDTH     (3)
 #define BSP_LCD_VSYNC_BACK_PORCH      (32)
-#define BSP_LCD_VSYNC_FRONT_PORCH     (253)   /* 单位: 行；[PROJECT TWEAK 2026-11-24 · 最终值]
-                                              * 刷新率演进与实测结论（本板 800x480 面板）：
-                                              *   13  -> 58.2 Hz  正常
-                                              *   168 -> 45.0 Hz  正常
-                                              *   253 -> 40.0 Hz  正常  ← 当前值（short 0~18）
-                                              *   305 -> 37.5 Hz  【失锁】画面异常
-                                              *   509 -> 30.0 Hz  【失锁】画面异常
-                                              * 结论：这块面板的最低刷新率约 40Hz，低于它
-                                              * source driver 时序失锁（横纹 / 缓慢滚动）。
-                                              * 253 对应 V total = 480+3+32+253 = 768，
-                                              *   30e6/(976*768) = 40.02 Hz，
-                                              * bounce 读 PSRAM 30.7 MB/s（相对最初 44.7 降 31%）。
-                                              * 需要更高帧率时改 168(45Hz)，但 bounce 会回到
-                                              * 34.6 MB/s；不要再把本值往上调（>=305 已失锁）。 */
+#define BSP_LCD_VSYNC_FRONT_PORCH     (168)   /* 单位: 行；[PROJECT TWEAK 2026-11-24 · 当前 45Hz]
+                                              * 本板 800x480 面板实测的刷新率/可用性全表：
+                                              *   13  -> 58.2 Hz  正常（bounce 44.7 MB/s）
+                                              *   168 -> 45.0 Hz  正常  ← 当前值（34.6 MB/s）
+                                              *   253 -> 40.0 Hz  正常（30.7 MB/s，面板下限）
+                                              *   305 -> 37.5 Hz  【失锁】画面横纹/滚动
+                                              *   509 -> 30.0 Hz  【失锁】
+                                              * 取 45Hz 而非 40Hz 的理由：40Hz 虽可用，
+                                              * 但已贴着面板最低刷新率边界；45Hz 离边界更远，
+                                              * 长期/温度变化下时序余量更大。代价是 bounce
+                                              * 比 40Hz 多 3.9 MB/s（net avg 217 -> 234ms）。
+                                              * 需要性能时可改 253(40Hz)；不要调到 >=305。 */
 
 #define BSP_LCD_ROTATION_DEFAULT      ESP_LV_ADAPTER_ROTATE_0
 #define BSP_LCD_TEAR_AVOID_MODE       ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB
