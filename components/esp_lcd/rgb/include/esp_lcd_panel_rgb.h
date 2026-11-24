@@ -243,7 +243,7 @@ esp_err_t esp_lcd_rgb_panel_restart(esp_lcd_panel_handle_t panel);
  * out[5]=bb_fb_index, out[6]=cur_fb_index, out[7]=number of VSYNC re-anchors applied.
  * Only defined for esp32s31.
  */
-void esp_lcd_rgb_panel_dbg_get(uint32_t out[8]);
+void esp_lcd_rgb_panel_dbg_get(uint32_t out[9]);
 
 /**
  * @brief Get the address of the frame buffer(s) that allocated by the driver

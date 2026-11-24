@@ -91,9 +91,13 @@ static struct {
     uint32_t eof_last, eof_min, eof_max;
     uint32_t pos_last, bb_fb, cur_fb;
     uint32_t anchors;
+    /* [PROJECT PATCH] EOF 缺失帧数：某帧 EOF 数 < 期望值（240）说明该帧的 bounce
+     * 流被打断过（LCD underrun / PSRAM 被抢占），这一帧的画面必然错位或回卷。
+     * 每帧 VSYNC 重锚只能纠正"下一帧"，所以这里计数就是用户看到的"闪一下"次数。 */
+    uint32_t eof_short;
 } s_lcd_dbg = { .eof_min = UINT32_MAX };
 
-void esp_lcd_rgb_panel_dbg_get(uint32_t out[8])
+void esp_lcd_rgb_panel_dbg_get(uint32_t out[9])
 {
     out[0] = s_lcd_dbg.frames;
     out[1] = s_lcd_dbg.eof_min;
@@ -103,8 +107,10 @@ void esp_lcd_rgb_panel_dbg_get(uint32_t out[8])
     out[5] = s_lcd_dbg.bb_fb;
     out[6] = s_lcd_dbg.cur_fb;
     out[7] = s_lcd_dbg.anchors;
+    out[8] = s_lcd_dbg.eof_short;
     s_lcd_dbg.eof_min = UINT32_MAX;
     s_lcd_dbg.eof_max = 0;
+    s_lcd_dbg.eof_short = 0;
 }
 #endif
 
@@ -1492,6 +1498,11 @@ static IRAM_ATTR void lcd_rgb_panel_try_restart_transmission(esp_rgb_panel_t *pa
     s_lcd_dbg.bb_fb = panel->bb_fb_index;
     s_lcd_dbg.cur_fb = panel->cur_fb_index;
     s_lcd_dbg.frames++;
+    /* 本帧 EOF 少于期望（fb_size/bb_size，2 行 bounce 时为 240）→ bounce 流被
+     * 打断过：这一帧画面必然错位/回卷，统计下来就是用户看到的"闪一下"。 */
+    if (panel->bb_eof_count < panel->expect_eof_count) {
+        s_lcd_dbg.eof_short++;
+    }
 
     // [PROJECT PATCH] esp32s31 software re-anchor of the bounce stream.
     //

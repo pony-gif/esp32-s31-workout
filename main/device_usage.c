@@ -122,11 +122,17 @@ static void usage_timer_cb(void *arg)
      * 240）、pos 每帧回到 0 或 <= 1 个 bounce 缓冲、anchors 随 frames 同步增长。 */
     esp_lcd_panel_handle_t panel = bsp_display_get_panel();
     if (panel != NULL) {
-        uint32_t d[8] = {0};
+        uint32_t d[9] = {0};
         esp_lcd_rgb_panel_dbg_get(d);
-        ESP_LOGI(TAG, "[lcd.dbg] frames=%u eof(min/last/max)=%u/%u/%u pos=%u bb_fb=%u cur_fb=%u anchor=%u",
+        ESP_LOGI(TAG, "[lcd.dbg] frames=%u eof(min/last/max)=%u/%u/%u pos=%u bb_fb=%u cur_fb=%u anchor=%u short=%u",
                  (unsigned)d[0], (unsigned)d[1], (unsigned)d[2], (unsigned)d[3],
-                 (unsigned)d[4], (unsigned)d[5], (unsigned)d[6], (unsigned)d[7]);
+                 (unsigned)d[4], (unsigned)d[5], (unsigned)d[6], (unsigned)d[7],
+                 (unsigned)d[8]);
+        if (d[8] != 0u) {
+            ESP_LOGW(TAG, "[lcd.dbg] WARN %u frame(s) had incomplete bounce stream in last window "
+                          "(LCD underrun: PSRAM too busy -> picture rolls/shifts)",
+                     (unsigned)d[8]);
+        }
     }
 #endif
 }

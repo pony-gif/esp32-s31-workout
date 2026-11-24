@@ -33,14 +33,16 @@ extern "C" {
  * reference program
  * (WKS43WV048-WCT-GT1151_F429程序\WKS43189-GT1151_F429\HARDWARE\LCD\ltdc.c), whose
  * 800x480 branch is the only active one there:
- *   33MHz pixel clock, HSW/HBP/HFP = 48/88/40, VSW/VBP/VFP = 3/32/13
- *   -> 976x528 total, ~64Hz refresh.
+ *   30MHz pixel clock (2026-11-24: 33 -> 30 to widen the per-line budget so the
+ *   PSRAM-fed bounce buffer cannot underrun; refresh drops 64 -> ~58Hz),
+ *   HSW/HBP/HFP = 48/88/40, VSW/VBP/VFP = 3/32/13
+ *   -> 976x528 total, ~58Hz refresh.
  * Signal polarity is left at the ESP-IDF defaults, which match the vendor's LTDC
  * setup (HSPolarity/VSPolarity = active-low pulse -> idle high, PCPolarity = IPC
  * -> data clocked on PCLK falling edge, i.e. pclk_active_neg = true). */
 #define BSP_LCD_H_RES                 (800)
 #define BSP_LCD_V_RES                 (480)
-#define BSP_LCD_PIXEL_CLOCK_HZ        (33 * 1000 * 1000)
+#define BSP_LCD_PIXEL_CLOCK_HZ        (30 * 1000 * 1000)
 #define BSP_LCD_DATA_WIDTH            (16)
 #define BSP_LCD_BITS_PER_PIXEL        (16)
 
