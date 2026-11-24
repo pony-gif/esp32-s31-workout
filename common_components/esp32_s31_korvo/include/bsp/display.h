@@ -51,17 +51,19 @@ extern "C" {
 #define BSP_LCD_HSYNC_FRONT_PORCH     (40)
 #define BSP_LCD_VSYNC_PULSE_WIDTH     (3)
 #define BSP_LCD_VSYNC_BACK_PORCH      (32)
-#define BSP_LCD_VSYNC_FRONT_PORCH     (253)   /* 单位: 行；[PROJECT TWEAK 2026-11-24 二轮]
-                                              * 原值 13（58.2Hz），一轮改 168（45.0Hz），
-                                              * 本轮再改 253：
-                                              *   30e6/(976*768) = 40.0 Hz
+#define BSP_LCD_VSYNC_FRONT_PORCH     (509)   /* 单位: 行；[PROJECT TWEAK 2026-11-24 三轮]
+                                              * 演进：13(58.2Hz) -> 168(45.0Hz)
+                                              *       -> 253(40.0Hz) -> 509(30.0Hz)
+                                              * 本轮：V total = 480+3+32+509 = 1024
+                                              *   30e6/(976*1024) = 30.02 Hz
+                                              * bounce 读 PSRAM: 30.7 -> 23.1 MB/s
+                                              * （相对最初的 44.7 已降 48%）。
                                               * PCLK/H 时序/采样沿全不变，只是每帧多扫
-                                              * 240 行空行。bounce 读 PSRAM 34.6 -> 30.7
-                                              * MB/s（-11%）。
-                                              * 风险：部分 800x480 面板最低刷新率约
-                                              * 45~50Hz，低于此可能 source driver 时序
-                                              * 失锁（表现为横纹 / 画面缓慢上下滚动）。
-                                              * 回退：本值改回 168（45Hz）或 13（58.2Hz）。 */
+                                              * 496 行空行。
+                                              * 【风险高】多数 800x480 面板最低刷新率约
+                                              * 45~50Hz，30Hz 很可能 source driver 时序
+                                              * 失锁（横纹 / 画面缓慢上下滚动 / 黑屏）。
+                                              * 回退：改回 253(40Hz) / 168(45Hz) / 13。 */
 
 #define BSP_LCD_ROTATION_DEFAULT      ESP_LV_ADAPTER_ROTATE_0
 #define BSP_LCD_TEAR_AVOID_MODE       ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB
