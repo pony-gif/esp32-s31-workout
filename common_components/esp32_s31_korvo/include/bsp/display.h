@@ -51,19 +51,20 @@ extern "C" {
 #define BSP_LCD_HSYNC_FRONT_PORCH     (40)
 #define BSP_LCD_VSYNC_PULSE_WIDTH     (3)
 #define BSP_LCD_VSYNC_BACK_PORCH      (32)
-#define BSP_LCD_VSYNC_FRONT_PORCH     (509)   /* 单位: 行；[PROJECT TWEAK 2026-11-24 三轮]
-                                              * 演进：13(58.2Hz) -> 168(45.0Hz)
-                                              *       -> 253(40.0Hz) -> 509(30.0Hz)
-                                              * 本轮：V total = 480+3+32+509 = 1024
-                                              *   30e6/(976*1024) = 30.02 Hz
-                                              * bounce 读 PSRAM: 30.7 -> 23.1 MB/s
-                                              * （相对最初的 44.7 已降 48%）。
-                                              * PCLK/H 时序/采样沿全不变，只是每帧多扫
-                                              * 496 行空行。
-                                              * 【风险高】多数 800x480 面板最低刷新率约
-                                              * 45~50Hz，30Hz 很可能 source driver 时序
-                                              * 失锁（横纹 / 画面缓慢上下滚动 / 黑屏）。
-                                              * 回退：改回 253(40Hz) / 168(45Hz) / 13。 */
+#define BSP_LCD_VSYNC_FRONT_PORCH     (253)   /* 单位: 行；[PROJECT TWEAK 2026-11-24 · 最终值]
+                                              * 刷新率演进与实测结论（本板 800x480 面板）：
+                                              *   13  -> 58.2 Hz  正常
+                                              *   168 -> 45.0 Hz  正常
+                                              *   253 -> 40.0 Hz  正常  ← 当前值（short 0~18）
+                                              *   305 -> 37.5 Hz  【失锁】画面异常
+                                              *   509 -> 30.0 Hz  【失锁】画面异常
+                                              * 结论：这块面板的最低刷新率约 40Hz，低于它
+                                              * source driver 时序失锁（横纹 / 缓慢滚动）。
+                                              * 253 对应 V total = 480+3+32+253 = 768，
+                                              *   30e6/(976*768) = 40.02 Hz，
+                                              * bounce 读 PSRAM 30.7 MB/s（相对最初 44.7 降 31%）。
+                                              * 需要更高帧率时改 168(45Hz)，但 bounce 会回到
+                                              * 34.6 MB/s；不要再把本值往上调（>=305 已失锁）。 */
 
 #define BSP_LCD_ROTATION_DEFAULT      ESP_LV_ADAPTER_ROTATE_0
 #define BSP_LCD_TEAR_AVOID_MODE       ESP_LV_ADAPTER_TEAR_AVOID_MODE_DEFAULT_RGB
