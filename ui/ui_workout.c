@@ -863,11 +863,6 @@ static void ui_accumulate_result(const eval_result_t *r)
     s_result.sum_range += r->score_range;
     s_result.sum_alignment += r->score_alignment;
     s_result.sum_stability += r->score_stability;
-    for (uint32_t i = 0u; i < 9u; ++i) {
-        if ((r->error_mask & (1u << i)) != 0u) {
-            s_result.err_count[i]++;
-        }
-    }
     if (r->mode == WORKOUT_PLANK) {
         s_result.plank_sample_count++;
         s_result.plank_pass_sum += (uint32_t)(r->pass_ratio * 100.0f);
@@ -983,10 +978,6 @@ static uint32_t ui_avg(uint32_t sum)
 
 static void ui_refresh_result_page(void)
 {
-    uint32_t err_total = 0u;
-    for (uint32_t i = 0u; i < 9u; ++i) {
-        err_total += s_result.err_count[i];
-    }
     const uint32_t plank_pass = (s_result.plank_sample_count == 0u)
                                     ? 0u : (s_result.plank_pass_sum / s_result.plank_sample_count);
     ui_update_label_if_changed(ui_Result_Total_Value, UI_STR_FMT_INT, s_result.total_reps);
@@ -994,7 +985,6 @@ static void ui_refresh_result_page(void)
     ui_update_label_if_changed(ui_Result_Avg_Range, UI_STR_FMT_SCORE, ui_avg(s_result.sum_range));
     ui_update_label_if_changed(ui_Result_Avg_Align, UI_STR_FMT_SCORE, ui_avg(s_result.sum_alignment));
     ui_update_label_if_changed(ui_Result_Avg_Stable, UI_STR_FMT_SCORE, ui_avg(s_result.sum_stability));
-    ui_update_label_if_changed(ui_Result_Errors_Value, UI_STR_FMT_INT, err_total);
     ui_update_label_if_changed(ui_Result_Plank_Pass, UI_STR_FMT_PERCENT, plank_pass);
     ui_update_label_float(ui_Result_Plank_Best, UI_STR_FMT_MS,
                           (float)s_result.plank_best_hold_ms / 1000.0f);

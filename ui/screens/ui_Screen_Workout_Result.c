@@ -14,7 +14,6 @@ lv_obj_t * ui_Result_Avg_Value = NULL;
 lv_obj_t * ui_Result_Avg_Range = NULL;
 lv_obj_t * ui_Result_Avg_Align = NULL;
 lv_obj_t * ui_Result_Avg_Stable = NULL;
-lv_obj_t * ui_Result_Errors_Value = NULL;
 lv_obj_t * ui_Result_Plank_Pass = NULL;
 lv_obj_t * ui_Result_Plank_Best = NULL;
 lv_obj_t * ui_Result_Btn_Again = NULL;
@@ -88,13 +87,6 @@ void ui_Screen_Workout_Result_screen_init(void)
     ui_Result_Plank_Best   = add_result_row(ui_Screen_Workout_Result, UI_STR_RESULT_PLANK_BEST,
                                             "0.0 s", &iy);
 
-    /* 错误统计条 */
-    (void)ui_workout_make_panel(ui_Screen_Workout_Result, 40, 352, 720, 64);
-    ui_workout_make_label(ui_Screen_Workout_Result, UI_STR_RESULT_ERRORS, 60, 370, 200, 28);
-    ui_Result_Errors_Value = ui_workout_make_label(ui_Screen_Workout_Result, UI_STR_FMT_INT,
-                                                   270, 370, 470, 28);
-    lv_obj_set_style_text_font(ui_Result_Errors_Value, &lv_font_montserrat_24, 0);
-
     /* 主 CTA + 次要按钮 */
     ui_Result_Btn_Again = ui_workout_make_cta(ui_Screen_Workout_Result, UI_STR_BTN_AGAIN,
                                               200, 424, 200, 52, on_again);
@@ -113,7 +105,6 @@ void ui_Screen_Workout_Result_screen_destroy(void)
     ui_Result_Avg_Range = NULL;
     ui_Result_Avg_Align = NULL;
     ui_Result_Avg_Stable = NULL;
-    ui_Result_Errors_Value = NULL;
     ui_Result_Plank_Pass = NULL;
     ui_Result_Plank_Best = NULL;
     ui_Result_Btn_Again = NULL;

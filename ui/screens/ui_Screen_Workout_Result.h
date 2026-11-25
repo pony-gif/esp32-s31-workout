@@ -14,7 +14,6 @@ extern lv_obj_t * ui_Result_Avg_Value;
 extern lv_obj_t * ui_Result_Avg_Range;
 extern lv_obj_t * ui_Result_Avg_Align;
 extern lv_obj_t * ui_Result_Avg_Stable;
-extern lv_obj_t * ui_Result_Errors_Value;
 extern lv_obj_t * ui_Result_Plank_Pass;
 extern lv_obj_t * ui_Result_Plank_Best;
 extern lv_obj_t * ui_Result_Btn_Again;
