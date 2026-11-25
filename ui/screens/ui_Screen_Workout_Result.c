@@ -87,11 +87,15 @@ void ui_Screen_Workout_Result_screen_init(void)
     ui_Result_Plank_Best   = add_result_row(ui_Screen_Workout_Result, UI_STR_RESULT_PLANK_BEST,
                                             "0.0 s", &iy);
 
-    /* 主 CTA + 次要按钮 */
+    /* 主 CTA + 次要按钮
+     * 原 y=424（错误条还占 y=352~416 时的位置）。删除错误条后，
+     * 在"成绩卡片底 340"到"屏幕底 480"的 140px 里让 52px 高的按钮垂直居中：
+     *   y = 340 + (140 - 52) / 2 = 384
+     * 上下各留 44px，视觉上不会显得贴顶或贴底。 */
     ui_Result_Btn_Again = ui_workout_make_cta(ui_Screen_Workout_Result, UI_STR_BTN_AGAIN,
-                                              200, 424, 200, 52, on_again);
+                                              200, 384, 200, 52, on_again);
     ui_Result_Btn_Back = ui_workout_make_button(ui_Screen_Workout_Result, UI_STR_BTN_BACK,
-                                                420, 424, 180, 52, on_back);
+                                                420, 384, 180, 52, on_back);
 }
 
 void ui_Screen_Workout_Result_screen_destroy(void)
