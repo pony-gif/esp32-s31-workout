@@ -876,6 +876,46 @@ static void ui_accumulate_result(const eval_result_t *r)
     }
 }
 
+/* ---- 训练页错误提示去抖（参数见 app_config.h 的 APP_CFG_UI_ERR_HINT_*）----
+ *
+ * 每个错误位一个分数：命中的帧 +RISE，未命中的帧 -DECAY（下限 0）。
+ * 只显示分数最高、且 >= MIN_SCORE 的那一位；返回 0 表示显示"正常"。
+ *
+ * 为什么这样做，而不是"连续 N 帧相同才切换"：
+ *   warn_mask 在 3~4 fps 下常常是 A/B 交替抖动，"连续相同"的计数会被不断打断，
+ *   结果既切不过去也稳不住。分数法对交替抖动天然免疫：两个位的分值都在低位徘徊，
+ *   谁都到不了阈值，界面就保持"正常/上一条"，只有真正持续存在的错误才能把分数推上去。
+ */
+static uint8_t      s_err_score[9];
+static pose_error_t s_err_shown;
+
+static pose_error_t ui_err_hint_debounce(pose_error_t raw)
+{
+    uint8_t best_i = 0u;
+    uint8_t best_s = 0u;
+    for (uint8_t i = 0u; i < 9u; ++i) {
+        uint8_t v = s_err_score[i];
+        if (v >= (uint8_t)APP_CFG_UI_ERR_HINT_DECAY) {
+            v = (uint8_t)(v - (uint8_t)APP_CFG_UI_ERR_HINT_DECAY);
+        } else {
+            v = 0u;
+        }
+        if ((raw & (pose_error_t)(1u << i)) != 0u) {
+            const uint16_t inc = (uint16_t)v + (uint16_t)APP_CFG_UI_ERR_HINT_RISE;
+            v = (inc > 255u) ? 255u : (uint8_t)inc;
+        }
+        s_err_score[i] = v;
+        if (v > best_s) {
+            best_s = v;
+            best_i = i;
+        }
+    }
+    if (best_s >= (uint8_t)APP_CFG_UI_ERR_HINT_MIN_SCORE) {
+        return (pose_error_t)(1u << best_i);
+    }
+    return 0u;
+}
+
 void ui_workout_render_eval(const eval_result_t *r)
 {
     if (r == NULL) {
@@ -952,11 +992,16 @@ void ui_workout_render_eval(const eval_result_t *r)
         s_state.pass_ratio = r->pass_ratio;
         ui_update_label_if_changed(ui_Running_Pass_Value, UI_STR_FMT_PERCENT, pass_pct);
     }
-    /* 提示用 warn_mask（当前确认的错误）；error_mask 仍作为历史累计参与评分/统计。 */
-    if (r->warn_mask != s_state.error_mask) {
-        s_state.error_mask = r->warn_mask;
-        lv_label_set_text(ui_Running_Error_Label, ui_error_text(r->warn_mask));
-        s_label_updates++;
+    /* 提示行用 warn_mask（当前确认的错误），但先经过去抖：warn_mask 每帧都可能变，
+     * 直接刷标签会闪到读不清（推理只有 3~4 fps）。
+     * error_mask 仍是历史累计，参与评分/统计，不受去抖影响。 */
+    {
+        const pose_error_t hint = ui_err_hint_debounce(r->warn_mask);
+        if (hint != s_err_shown) {
+            s_err_shown = hint;
+            lv_label_set_text(ui_Running_Error_Label, ui_error_text(hint));
+            s_label_updates++;
+        }
     }
     /* 节奏：最近一次 rep 用时（毫秒），成熟健身 App 的 tempo 指标。 */
     if (ui_Running_Tempo_Value != NULL && r->rep_ms != s_prev_rep_ms) {
@@ -964,13 +1009,10 @@ void ui_workout_render_eval(const eval_result_t *r)
         ui_update_label_float(ui_Running_Tempo_Value, UI_STR_FMT_MS,
                               (float)r->rep_ms / 1000.0f);
     }
-    if (r->low_confidence != s_state.low_confidence) {
-        s_state.low_confidence = r->low_confidence;
-        if (r->low_confidence != 0u) {
-            lv_label_set_text(ui_Running_Error_Label, UI_STR_LOW_CONF);
-            s_label_updates++;
-        }
-    }
+    /* 说明：低置信度不再刷「置信度低」到提示行 ——
+     * 它和真实动作错误抢同一行文本，而 3~4 fps 下几乎每帧都会触发，
+     * 结果是提示行被它占满、真正要看的动作错误反而看不见。
+     * low_confidence 仍参与 FSM 内部的稳定性判断，只是不再上屏。 */
 }
 
 /* ------------------------------------------------------------ 结果页 */
@@ -1085,6 +1127,10 @@ static void ui_reset_running_labels(void)
     lv_label_set_text_fmt(ui_Running_Hold_Value, UI_STR_FMT_MS, 0.0);
     lv_label_set_text_fmt(ui_Running_Pass_Value, UI_STR_FMT_PERCENT, 0u);
     lv_label_set_text(ui_Running_Error_Label, UI_STR_NO_ERROR);
+    /* 错误提示去抖状态一起复位：换动作 / 开新一组时不带着上一组的残留分值，
+     * 否则清空的瞬间可能因为旧分值仍高于阈值而过一会儿又冒出来。 */
+    memset(s_err_score, 0, sizeof(s_err_score));
+    s_err_shown = 0u;
     if (ui_Running_Tempo_Value != NULL) {
         lv_label_set_text_fmt(ui_Running_Tempo_Value, UI_STR_FMT_MS, 0.0);
     }
