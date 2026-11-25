@@ -138,6 +138,29 @@ esp_lcd_panel_handle_t bsp_display_get_panel(void);
  */
 esp_err_t bsp_touch_new(esp_lv_adapter_rotation_t rotation, esp_lcd_touch_handle_t *ret_touch);
 
+/**************************************************************************************************
+ * Touch: INT-gated read diagnostics
+ *
+ * The GT911 driver skips the I2C transaction entirely while its INT line says "no report pending"
+ * (a low INT means nothing new), with a 500 ms watchdog that forces one real read. This struct is
+ * what bsp_touch_int_stats() reports, so the periodic usage log can show how much bus traffic the
+ * gate removed.
+ **************************************************************************************************/
+typedef struct {
+    uint32_t skipped;     /*!< Reads not issued: INT said "idle" */
+    uint32_t reads;       /*!< Reads actually issued */
+    uint32_t forced;      /*!< Reads issued by the 500 ms watchdog */
+    int      int_level;   /*!< INT level at the time of the call (-1 = no INT pin) */
+} bsp_touch_int_stats_t;
+
+/**
+ * @brief Read the INT-gate counters of the GT911 driver.
+ *
+ * @param[out] out  Destination (must not be NULL)
+ * @return ESP_OK on success, ESP_ERR_INVALID_STATE when the touch is not initialized
+ */
+esp_err_t bsp_touch_int_stats(bsp_touch_int_stats_t *out);
+
 /**
  * @brief Get the LVGL touch input device registered by bsp_display_start().
  */

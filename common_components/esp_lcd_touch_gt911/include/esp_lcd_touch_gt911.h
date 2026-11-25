@@ -269,6 +269,29 @@ esp_err_t esp_lcd_touch_gt911_get_address(esp_lcd_touch_handle_t tp, uint8_t *ad
  */
 esp_err_t esp_lcd_touch_gt911_recover(esp_lcd_touch_handle_t tp);
 
+/**
+ * @brief Diagnostics of the INT-gated read path (project addition)
+ *
+ * A GT911 raises INT while a report is waiting and drops it once the host has
+ * read 0x814E and written 0 back, so the driver now skips the whole I2C
+ * transaction while INT is low (only while nothing is touched). A watchdog
+ * forces one real read at least every 500 ms so a wrong polarity assumption
+ * cannot lock the touch out.
+ *
+ * @param[in]  tp         Touch panel handle
+ * @param[out] skipped    Reads not issued because INT said "idle" (may be NULL)
+ * @param[out] reads      Reads actually issued (may be NULL)
+ * @param[out] forced     Reads issued by the 500 ms watchdog (may be NULL)
+ * @param[out] int_level  INT level right now, -1 when no INT pin (may be NULL)
+ * @return
+ *      - ESP_OK: on success
+ *      - ESP_ERR_INVALID_ARG: the handle was NULL
+ *      - ESP_ERR_INVALID_STATE: the driver state is missing
+ */
+esp_err_t esp_lcd_touch_gt911_get_int_gate_stats(esp_lcd_touch_handle_t tp,
+                                                 uint32_t *skipped, uint32_t *reads,
+                                                 uint32_t *forced, int *int_level);
+
 
 #ifdef __cplusplus
 }

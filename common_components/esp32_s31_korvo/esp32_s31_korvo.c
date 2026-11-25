@@ -874,11 +874,29 @@ esp_err_t bsp_touch_new(esp_lv_adapter_rotation_t rotation, esp_lcd_touch_handle
     s_touch_range_valid = (s_touch_range_x > 0 && s_touch_range_y > 0);
 
     *ret_touch = s_touch;
-    ESP_LOGI(TAG, "GT911 touch initialized (I2C 0x%02X, %d kHz SCL, output range %ux%u, polled, "
-                  "reset+probe recovery after %d failed transfers)",
+    /* The read path is INT-gated (see esp_lcd_touch_gt911.c): a low INT means "no
+     * report pending" and the driver then does not touch the I2C bus at all, with a
+     * 500 ms watchdog forcing one real read. Log the level seen at bring-up so the
+     * polarity can be checked at a glance. */
+    ESP_LOGI(TAG, "GT911 touch initialized (I2C 0x%02X, %d kHz SCL, output range %ux%u, "
+                  "INT-gated reads on GPIO%d (level now %d), reset+probe recovery after %d failures)",
              dev_addr, BSP_TOUCH_I2C_SCL_HZ / 1000, s_touch_range_x, s_touch_range_y,
+             (int)BSP_LCD_TOUCH_INT, gpio_get_level(BSP_LCD_TOUCH_INT),
              BSP_TOUCH_RECOVER_AFTER_FAILURES);
     return ESP_OK;
+}
+
+esp_err_t bsp_touch_int_stats(bsp_touch_int_stats_t *out)
+{
+    if (out == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_touch == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t ret = esp_lcd_touch_gt911_get_int_gate_stats(
+        s_touch, &out->skipped, &out->reads, &out->forced, &out->int_level);
+    return ret;
 }
 
 /* Map the coordinate range the controller reports onto the RGB panel. A GT911 is

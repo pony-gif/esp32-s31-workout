@@ -224,6 +224,11 @@ typedef struct {
     /* --- Failed-read back-off (see GT911_FAIL_BACKOFF_* above) ------------- */
     TickType_t fail_backoff_until; /*!< earliest tick at which the next check is allowed */
     uint32_t fail_backoff_ms;      /*!< current back-off, doubles up to the configured cap */
+    /* [PROJECT MOD] INT-gated reads: when INT says "no report pending" the read is
+     * skipped entirely. This timestamp forces one real read at least every
+     * GT911_INT_GATE_FORCE_MS so a wrong assumption about the INT polarity (or a
+     * strap that leaves INT floating) can never lock the touch out completely. */
+    TickType_t int_gate_forced_tick;
     TickType_t fail_log_tick;      /*!< when the last failed-read line was printed */
     bool fail_logged;              /*!< at least one failed-read line was printed */
 
@@ -1711,6 +1716,24 @@ static esp_err_t gt911_fetch_report(esp_lcd_touch_handle_t tp, gt911_driver_data
     return ESP_OK;
 }
 
+/* [PROJECT MOD] INT-gated reads.
+ *
+ * A GT911 raises INT while a report is waiting and only drops it after the host
+ * has read 0x814E and written 0 back. So a LOW INT provably means "nothing new",
+ * and issuing an I2C read in that state is pure overhead - it is also exactly the
+ * traffic that produced the "I2C bus is still busy" / "clear bus failed" storms,
+ * every failure of which blocked the LVGL task for tens of milliseconds.
+ *
+ * This board has INT on GPIO60 with a hardware pull-up and nothing else on the
+ * net, so the level is trustworthy. A force-read every GT911_INT_GATE_FORCE_MS
+ * keeps the touch alive even if the polarity assumption ever turns out wrong.
+ */
+#define GT911_INT_GATE_FORCE_MS   (500)
+
+static uint32_t s_int_gate_skipped;   /*!< reads not issued: INT said "idle" */
+static uint32_t s_int_gate_reads;     /*!< reads actually issued */
+static uint32_t s_int_gate_forced;    /*!< reads issued by the 500 ms watchdog */
+
 /* Entry point of esp_lcd_touch_read_data(): poll the controller at the rate the
  * caller asks for (limited by idle_poll_interval_ms while nothing is touched) and
  * run the recovery once a burst of transfers failed. */
@@ -1741,6 +1764,29 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
         }
     }
     drv->last_poll_tick = xTaskGetTickCount();
+
+    /* [PROJECT MOD] INT gate: a LOW INT means "no report pending", so skip the
+     * whole transaction. Only applies while nothing is touched - a finger that is
+     * still down has to keep being reported until it lifts. */
+    if (drv->int_gpio_num != GPIO_NUM_NC && !drv->touching) {
+        if (gpio_get_level(drv->int_gpio_num) == 0) {
+            const TickType_t gate_now = xTaskGetTickCount();
+            if (drv->int_gate_forced_tick == 0) {
+                /* First idle look of this boot: arm the watchdog and read once so
+                 * the driver state is known. */
+                drv->int_gate_forced_tick = gate_now;
+            } else if ((gate_now - drv->int_gate_forced_tick) >=
+                       pdMS_TO_TICKS(GT911_INT_GATE_FORCE_MS)) {
+                /* Watchdog expired: read once (also re-arms the window). */
+                drv->int_gate_forced_tick = gate_now;
+                s_int_gate_forced++;
+            } else {
+                s_int_gate_skipped++;
+                return ESP_OK;      /* idle: no I2C traffic, no error line */
+            }
+        }
+    }
+    s_int_gate_reads++;
 
     /* TEMP DIAG (step 2): one read-only look at the panel config area once the
      * controller has been running for a few seconds - the bring-up read happens
@@ -2405,6 +2451,33 @@ err:
     }
     ESP_LOGE(TAG, "GT911 initialization failed!");
     return ret;
+}
+
+/* [PROJECT MOD] Diagnostics for the INT-gated read path: how many reads were
+ * skipped because INT said "idle", how many were actually issued, how many of
+ * those came from the 500 ms watchdog, and the INT level right now. */
+esp_err_t esp_lcd_touch_gt911_get_int_gate_stats(esp_lcd_touch_handle_t tp,
+                                                 uint32_t *skipped, uint32_t *reads,
+                                                 uint32_t *forced, int *int_level)
+{
+    ESP_RETURN_ON_FALSE(tp != NULL, ESP_ERR_INVALID_ARG, TAG, "Touch controller handle can't be NULL");
+
+    gt911_driver_data_t *drv = (gt911_driver_data_t *)tp->config.driver_data;
+    ESP_RETURN_ON_FALSE(drv != NULL, ESP_ERR_INVALID_STATE, TAG, "the driver state is missing");
+
+    if (skipped != NULL) {
+        *skipped = s_int_gate_skipped;
+    }
+    if (reads != NULL) {
+        *reads = s_int_gate_reads;
+    }
+    if (forced != NULL) {
+        *forced = s_int_gate_forced;
+    }
+    if (int_level != NULL) {
+        *int_level = (drv->int_gpio_num == GPIO_NUM_NC) ? -1 : gpio_get_level(drv->int_gpio_num);
+    }
+    return ESP_OK;
 }
 
 esp_err_t esp_lcd_touch_gt911_get_geometry(esp_lcd_touch_handle_t tp, uint16_t *x_max, uint16_t *y_max)

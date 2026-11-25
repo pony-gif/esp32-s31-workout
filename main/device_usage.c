@@ -280,6 +280,17 @@ static void usage_timer_cb(void *arg)
                      (unsigned)d[8]);
         }
     }
+
+    /* GT911 INT 门控读统计（见 esp_lcd_touch_gt911.c 的 [PROJECT MOD]）。
+     * 判读方法：
+     *   - skipped 持续增长 + INT=0  -> 门控生效，空闲时完全不碰 I2C（期望状态）
+     *   - issued 很大 / INT=1 经常为高 -> 有触摸，或 INT 极性/硬件与预期不符（要查线）
+     *   - forced 增长快 -> 500ms 看门狗在兜底（说明 INT 一直是低，可能极性相反） */
+    bsp_touch_int_stats_t ts;
+    if (bsp_touch_int_stats(&ts) == ESP_OK) {
+        ESP_LOGI(TAG, "[touch] INT-gated reads: skipped=%u issued=%u (forced=%u) INT=%d",
+                 (unsigned)ts.skipped, (unsigned)ts.reads, (unsigned)ts.forced, ts.int_level);
+    }
 #endif
 }
 
