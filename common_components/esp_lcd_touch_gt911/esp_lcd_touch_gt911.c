@@ -1718,15 +1718,16 @@ static esp_err_t gt911_fetch_report(esp_lcd_touch_handle_t tp, gt911_driver_data
 
 /* [PROJECT MOD] INT-gated reads.
  *
- * A GT911 raises INT while a report is waiting and only drops it after the host
- * has read 0x814E and written 0 back. So a LOW INT provably means "nothing new",
- * and issuing an I2C read in that state is pure overhead - it is also exactly the
- * traffic that produced the "I2C bus is still busy" / "clear bus failed" storms,
- * every failure of which blocked the LVGL task for tens of milliseconds.
+ * GT911 的 INT 是 **ACTIVE LOW**：空闲时由硬件上拉保持高电平（1），一旦有报告
+ * 待读，控制器把 INT 拉低（0）。因此「高电平」才是"没有新报告"。
  *
- * This board has INT on GPIO60 with a hardware pull-up and nothing else on the
- * net, so the level is trustworthy. A force-read every GT911_INT_GATE_FORCE_MS
- * keeps the touch alive even if the polarity assumption ever turns out wrong.
+ * 在这种状态下发起 I2C 读纯属浪费，而且正是这些空闲读撞上了同总线上其它设备
+ * （ES8389 codec / 摄像头 SCCB），产生
+ *   "I2C bus is still busy" -> "clear bus failed" -> 连续 5 次失败
+ * -> cold reset 恢复（内部全是 vTaskDelay，实测阻塞 LVGL 任务 1261 ms）。
+ *
+ * 本板 INT 在 GPIO60，硬件上拉且只接 GT911，电平可信。为防极性/接线意外，
+ * 仍保留一个 GT911_INT_GATE_FORCE_MS 的强制读看门狗。
  */
 #define GT911_INT_GATE_FORCE_MS   (500)
 
@@ -1765,11 +1766,12 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
     }
     drv->last_poll_tick = xTaskGetTickCount();
 
-    /* [PROJECT MOD] INT gate: a LOW INT means "no report pending", so skip the
-     * whole transaction. Only applies while nothing is touched - a finger that is
-     * still down has to keep being reported until it lifts. */
+    /* [PROJECT MOD] INT gate: INT is ACTIVE LOW on this panel - a HIGH level means
+     * the hardware pull-up has it idle (no report pending), so skip the whole
+     * transaction. Only applies while nothing is touched: a finger that is still
+     * down has to keep being reported until it lifts. */
     if (drv->int_gpio_num != GPIO_NUM_NC && !drv->touching) {
-        if (gpio_get_level(drv->int_gpio_num) == 0) {
+        if (gpio_get_level(drv->int_gpio_num) == 1) {
             const TickType_t gate_now = xTaskGetTickCount();
             if (drv->int_gate_forced_tick == 0) {
                 /* First idle look of this boot: arm the watchdog and read once so
