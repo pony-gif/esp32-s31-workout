@@ -228,7 +228,10 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * 3~4 fps 下的时间感：RISE=2/DECAY=1 时连续 2 帧命中就显示，
  *      连续 4 帧不命中才清除（约 1~1.3 s）。
  * ================================================================================ */
-#define APP_CFG_UI_ERR_HINT_RISE        (2u)     /* 命中一帧加分 */
+#define APP_CFG_UI_ERR_HINT_RISE        (3u)     /* 命中一帧加分
+                                                  * 2026-11-25: 2 -> 3。
+                                                  * MIN_SCORE=3 时 0→3 一帧即可显示，配合 DECAY=1
+                                                  * 分值爬得更快，断续的真实错误更容易越过阈值。 */
 #define APP_CFG_UI_ERR_HINT_DECAY       (1u)     /* 未命中一帧扣分 */
 #define APP_CFG_UI_ERR_HINT_MIN_SCORE   (3u)     /* 低于此分不显示（抖动过滤阈值）
                                                   * 2026-11-25: 4 -> 3。

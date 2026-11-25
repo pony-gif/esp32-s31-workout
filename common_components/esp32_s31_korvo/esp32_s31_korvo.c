@@ -628,8 +628,15 @@ esp_err_t bsp_led_clear(void)
 #define BSP_TOUCH_RESET_RELEASE_MS     (500)         /* 2026-11-24: 200 -> 500 ms（与驱动默认一致；复位释放到首次通信的等待） */
 #define BSP_TOUCH_BRINGUP_ATTEMPTS     (3)           /* the reference retries the cold reset 3 times */
 #define BSP_TOUCH_BRINGUP_RETRY_MS     (100)         /* back-off before the same strap is tried again */
-#define BSP_TOUCH_RECOVER_AFTER_FAILURES (5)         /* failed transfers in a row that make the driver reset the controller */
-#define BSP_TOUCH_IDLE_POLL_INTERVAL_MS  (50)        /* poll rate of the driver while nothing is touched */
+#define BSP_TOUCH_RECOVER_AFTER_FAILURES (8)         /* failed transfers in a row that make the driver reset the controller
+                                                      * 2026-11-25: 5 -> 8。恢复一次要冷复位+重新探活，
+                                                      * 实测阻塞 LVGL 任务 >1 s。现场报错多为共享总线的
+                                                      * 瞬时争用（ES8389 / 摄像头 SCCB），并非控制器死掉，
+                                                      * 提高门槛可显著减少"为了两次抢总线而整机复位"的次数。
+                                                      * 真的死了也只是晚 3 次读（退避期间合计约 3 s）才复位。 */
+#define BSP_TOUCH_IDLE_POLL_INTERVAL_MS  (100)       /* poll rate of the driver while nothing is touched
+                                                      * 2026-11-25: 50 -> 100 ms。仅在拿不到 INT 时生效
+                                                      * （INT 可用时门控决定读不读），这里只是兜底节流。 */
 
 /* Diagnostic probes of the shared bus, used when the controller does not come up
  * (see bsp_touch_diag_report()). The camera address is OV3660_SCCB_ADDR of

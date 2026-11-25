@@ -71,7 +71,9 @@ static const char *TAG = "gt911";
  * 这里把等待放宽到 300 ms（软复位用 2 次，合计 +200 ms 开机时间），
  * 换取控制器在供电刚稳定时不再被过早访问。 */
 #define GT911_SETTLE_MS                (300)
-#define GT911_DEFAULT_XFER_TIMEOUT_MS  (100)
+/* 2026-11-25: 100 -> 50 ms。失败时早点返回，别让 LVGL 任务在总线上干等；
+ * 同总线上 ES8389 / 摄像头 SCCB 的争用是常态竞争，等更久并不能换来成功。 */
+#define GT911_DEFAULT_XFER_TIMEOUT_MS  (50)
 #define GT911_DEFAULT_SCL_WAIT_US      (ESP_LCD_TOUCH_GT911_SCL_WAIT_US)
 
 /* Reset and recovery. The reference driver holds RST low for 10 ms, gives the
@@ -101,8 +103,14 @@ static const char *TAG = "gt911";
  * recovery itself blocks the LVGL task for hundreds of ms), which is what can
  * wedge the UI into a reset. Back off exponentially and rate-limit the line:
  * one failed check, then a quiet wait before the next one. */
-#define GT911_FAIL_BACKOFF_INIT_MS     (100)
-#define GT911_FAIL_BACKOFF_MAX_MS      (1000)
+/* 2026-11-25: 100 -> 300 ms 起始、1000 -> 2000 ms 上限。
+ * 现场日志显示失败后 100 ms 就重试，结果往往又撞在同一段总线争用里，
+ * 连续 5 次照样攒够、还是触发了整机冷复位恢复（那一步阻塞 LVGL >1 s）。
+ * 把静默窗口拉长：第一次失败先让出 300 ms，之后 600/1200/2000 ms。
+ * 这些都是"跳过不读"，不阻塞任何任务，反而让 GT911 让出 I2C 给 codec / SCCB。
+ * 触摸响应不受影响：有手指时 INT 拉低，门控直接放行，不走这条退避。 */
+#define GT911_FAIL_BACKOFF_INIT_MS     (300)
+#define GT911_FAIL_BACKOFF_MAX_MS      (2000)
 #define GT911_FAIL_LOG_INTERVAL_MS     (5000)
 
 /* Wait before re-reading a header that claims "ready" with 0 points, see
@@ -1729,7 +1737,10 @@ static esp_err_t gt911_fetch_report(esp_lcd_touch_handle_t tp, gt911_driver_data
  * 本板 INT 在 GPIO60，硬件上拉且只接 GT911，电平可信。为防极性/接线意外，
  * 仍保留一个 GT911_INT_GATE_FORCE_MS 的强制读看门狗。
  */
-#define GT911_INT_GATE_FORCE_MS   (500)
+/* 2026-11-25: 500 -> 1000 ms。门控现在连"手指按住不动"也覆盖（见 gt911_read_data），
+ * 真实读的次数本来就少，强制读再减半；它只是防 INT 极性/接线意外的保险。
+ * 触摸响应不依赖它：真有报告时 INT 拉低，门控直接放行。 */
+#define GT911_INT_GATE_FORCE_MS   (1000)
 
 static uint32_t s_int_gate_skipped;   /*!< reads not issued: INT said "idle" */
 static uint32_t s_int_gate_reads;     /*!< reads actually issued */
@@ -1758,19 +1769,17 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
         return ESP_OK;
     }
 
-    if (drv->idle_poll_interval_ms > 0 && !drv->touching) {
-        TickType_t now = xTaskGetTickCount();
-        if ((now - drv->last_poll_tick) < pdMS_TO_TICKS(drv->idle_poll_interval_ms)) {
-            return ESP_OK;
-        }
-    }
-    drv->last_poll_tick = xTaskGetTickCount();
-
     /* [PROJECT MOD] INT gate: INT is ACTIVE LOW on this panel - a HIGH level means
      * the hardware pull-up has it idle (no report pending), so skip the whole
-     * transaction. Only applies while nothing is touched: a finger that is still
-     * down has to keep being reported until it lifts. */
-    if (drv->int_gpio_num != GPIO_NUM_NC && !drv->touching) {
+     * transaction.
+     *
+     * 2026-11-25: 这层门控原来带 `!drv->touching` 条件（担心按住时有报告漏读），
+     * 结果是"手指按住不动"的整个期间每 50 ms 硬读一次。而 GT911 在按住不动时
+     * 坐标不变、不再产生新报告、INT 本来就是高电平，这些读全部是白撞总线 ——
+     * 正是现场 `clear bus failed` / `transfer failed` 的主要来源之一。
+     * 去掉该条件后：按住不动时同样跳过，只有真正产生新报告（INT 拉低）才读。
+     * 极端情况（抬起那一下 INT 丢失）由下面的强制读看门狗兜底。 */
+    if (drv->int_gpio_num != GPIO_NUM_NC) {
         if (gpio_get_level(drv->int_gpio_num) == 1) {
             const TickType_t gate_now = xTaskGetTickCount();
             if (drv->int_gate_forced_tick == 0) {
@@ -1787,7 +1796,15 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
                 return ESP_OK;      /* idle: no I2C traffic, no error line */
             }
         }
+    } else if (drv->idle_poll_interval_ms > 0 && !drv->touching) {
+        /* 只有拿不到 INT 时才需要按固定周期节流：INT 可用时"读不读"已经由门控
+         * 决定，而且有手指时应当立即放行，不该再被 idle_poll_interval_ms 拖慢。 */
+        TickType_t now = xTaskGetTickCount();
+        if ((now - drv->last_poll_tick) < pdMS_TO_TICKS(drv->idle_poll_interval_ms)) {
+            return ESP_OK;
+        }
     }
+    drv->last_poll_tick = xTaskGetTickCount();
     s_int_gate_reads++;
 
     /* TEMP DIAG (step 2): one read-only look at the panel config area once the
