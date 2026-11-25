@@ -21,7 +21,7 @@
 #define UI_STR_CAMERA_HINT_1      "正对镜头 全身入画"
 #define UI_STR_CAMERA_HINT_2      "镜头高度 胸口到腰部"
 #define UI_STR_CAMERA_HINT_3      "俯卧撑可侧向 45 度"
-#define UI_STR_CAMERA_HINT_4      "分数低  调整站姿后重试"
+#define UI_STR_CAMERA_HINT_4      "分数低?调整站姿后重试"
 #define UI_STR_BTN_START          "开始"
 #define UI_STR_SELECTED_MARK      "已选择"
 
@@ -85,8 +85,8 @@
 
 /* 俯卧撑/平板的方向提示文案。选哪一个由 ui_workout.c 依据
  * APP_CFG_POSE_ROT90_CLOCKWISE 决定（顺时针=头朝左，逆时针=头朝右）。 */
-#define UI_STR_DIR_HEAD_LEFT      "← 请头朝左侧卧"
-#define UI_STR_DIR_HEAD_RIGHT     "→ 请头朝右侧卧"
+#define UI_STR_DIR_HEAD_LEFT      "← 头向左侧卧"
+#define UI_STR_DIR_HEAD_RIGHT     "→ 头向右侧卧"
 
 /* 页面 C · 训练结果（大标题保留英文） */
 #define UI_STR_RESULT_TITLE       "result"

@@ -71,9 +71,11 @@ static const char *TAG = "gt911";
  * 这里把等待放宽到 300 ms（软复位用 2 次，合计 +200 ms 开机时间），
  * 换取控制器在供电刚稳定时不再被过早访问。 */
 #define GT911_SETTLE_MS                (300)
-/* 2026-11-25: 100 -> 50 ms。失败时早点返回，别让 LVGL 任务在总线上干等；
- * 同总线上 ES8389 / 摄像头 SCCB 的争用是常态竞争，等更久并不能换来成功。 */
-#define GT911_DEFAULT_XFER_TIMEOUT_MS  (50)
+/* 2026-11-25: 50 -> 15 ms。
+ * 一次 GT911 读最多 18 字节：400 kHz 下约 0.4 ms、100 kHz 下约 1.6 ms，
+ * 15 ms 有近 10 倍余量。而失败时这 15 ms 是**同步等待**，直接体现为界面卡顿，
+ * 所以宁短勿长 —— 真失败就让它失败，由退避（300/600/…/2000 ms）处理。 */
+#define GT911_DEFAULT_XFER_TIMEOUT_MS  (15)
 #define GT911_DEFAULT_SCL_WAIT_US      (ESP_LCD_TOUCH_GT911_SCL_WAIT_US)
 
 /* Reset and recovery. The reference driver holds RST low for 10 ms, gives the
@@ -85,10 +87,18 @@ static const char *TAG = "gt911";
 #define GT911_RESET_LOW_MS             (50)
 #define GT911_DEFAULT_RESET_RELEASE_MS (500)
 #define GT911_INT_SETTLE_MS            (10)
-#define GT911_RECOVER_ROUNDS           (3)
-/* 恢复重试间隔 100 -> 300 ms：恢复本身会阻塞 LVGL 任务数百毫秒，
- * 拉长间隔让总线有足够时间回到空闲，避免"恢复途中又撞上忙总线"。 */
-#define GT911_RECOVER_RETRY_MS         (300)
+#define GT911_RECOVER_ROUNDS           (2)
+/* 2026-11-25: 3 -> 2 轮、重试间隔 300 -> 100 ms。
+ * 整个恢复是**在 LVGL 任务里同步执行**的：每轮 = RST 拉低 50 ms + 释放后等待
+ * （之前是开机用的 500 ms）+ 探活 + 重试间隔，实测一轮接近 1 s，3 轮最坏 2.7 s
+ * 界面完全不动 —— 这是"报错造成卡顿"里最大的一块。
+ * 现场绝大多数失败是共享总线的瞬时争用（ES8389 / 摄像头 SCCB），控制器本身没死，
+ * 1 轮通常就回来了；留 2 轮做第二次机会，仍失败则交给下一个 8 次失败周期。 */
+#define GT911_RECOVER_RETRY_MS         (100)
+/* 运行期恢复时 RST 释放后的等待。控制器**已经上电**，RST 只是让它重挂 I2C 并
+ * 重新读一遍面板配置，不需要开机那 500 ms 的冷启动窗口（参考驱动给的下限是
+ * 100 ms，这里取 150 ms 留 50% 余量）。单轮因此从 ~900 ms 降到 ~350 ms。 */
+#define GT911_RECOVER_RELEASE_MS       (150)
 
 /* Runtime transfer failures. One retry after a short back-off absorbs the case
  * where another device on the shared bus held it for longer than the transfer
@@ -2266,6 +2276,12 @@ static esp_err_t gt911_recover(gt911_driver_data_t *drv)
              (int)drv->scl_gpio_num, (drv->scl_gpio_num == GPIO_NUM_NC) ? -1 : gpio_get_level(drv->scl_gpio_num),
              (int)drv->int_gpio_num, gpio_get_level(drv->int_gpio_num));
 
+    /* 运行期恢复不必等开机的冷启动窗口：临时把 RST 释放等待压到
+     * GT911_RECOVER_RELEASE_MS，所有出口（成功 / 失败）都恢复原值。 */
+    const uint32_t saved_release_ms = drv->reset_release_ms;
+    drv->reset_release_ms = GT911_RECOVER_RELEASE_MS;
+
+    esp_err_t result = ESP_ERR_NOT_FOUND;
     for (uint8_t round = 1; round <= GT911_RECOVER_ROUNDS; round++) {
         if (drv->dev) {
             (void)i2c_master_bus_rm_device(drv->dev);
@@ -2286,7 +2302,8 @@ static esp_err_t gt911_recover(gt911_driver_data_t *drv)
         const esp_err_t reset_ret = gt911_hw_reset(drv);
         if (reset_ret != ESP_OK) {
             ESP_LOGE(TAG, "round %u: %s", round, esp_err_to_name(reset_ret));
-            return reset_ret;
+            result = reset_ret;
+            goto out;
         }
 
         const uint8_t answered = gt911_probe_addresses(drv, drv->dev_addr, drv->alt_addr);
@@ -2301,7 +2318,8 @@ static esp_err_t gt911_recover(gt911_driver_data_t *drv)
             drv->no_points_logged = false;
             ESP_LOGI(TAG, "recovery round %u done: the controller answers at I2C 0x%02X again (%ux%u)",
                      round, drv->dev_addr, drv->panel_x_max, drv->panel_y_max);
-            return ESP_OK;
+            result = ESP_OK;
+            goto out;
         } else {
             ESP_LOGW(TAG, "round %u: 0x%02X answered but the bring-up failed", round, answered);
             if (drv->dev) {
@@ -2315,7 +2333,9 @@ static esp_err_t gt911_recover(gt911_driver_data_t *drv)
 
     ESP_LOGE(TAG, "the controller did not come back after %u reset rounds: touch stays dead until a later "
                   "recovery succeeds", (unsigned)GT911_RECOVER_ROUNDS);
-    return ESP_ERR_NOT_FOUND;
+out:
+    drv->reset_release_ms = saved_release_ms;
+    return result;
 }
 
 /* --- Public API ---------------------------------------------------------- */
