@@ -79,6 +79,10 @@ static volatile uint8_t  s_grab_idx;        /* 采集任务正在写入的槽 */
 static volatile uint16_t s_frame_w[UI_FRAME_SLOTS];
 static volatile uint16_t s_frame_h[UI_FRAME_SLOTS];
 static uint8_t *s_infer_buf;                /* 推理私有帧副本（与采集/渲染隔离） */
+/* 俯卧撑/平板：推理输入旋转 90° 后的副本（尺寸同 s_infer_buf）。
+ * 只有 s_rot_buf 被送进模型，关键点在模型输出后立即反变换回原图坐标，
+ * 所以视频预览与骨架仍使用原始坐标系。 */
+static uint8_t *s_rot_buf;
 
 /* 训练页视频缩放：优先 PPA SRM（240x240 -> 450x450），失败自动回退软件逐像素。 */
 static ppa_client_handle_t s_ppa_srm;
@@ -1111,6 +1115,27 @@ void ui_workout_show_select(void)
     ui_workout_refresh_select();
 }
 
+/* 俯卧撑/平板的方向提示：进训练页时按模式设置一次（深蹲隐藏）。
+ * 文案跟随 APP_CFG_POSE_ROT90_CLOCKWISE：顺时针=头朝左，逆时针=头朝右。 */
+static void ui_show_dir_hint(void)
+{
+    if (ui_Running_Dir_Hint == NULL) {
+        return;
+    }
+#if APP_CFG_POSE_ROT90_ENABLE
+    if (s_mode == WORKOUT_PUSHUP || s_mode == WORKOUT_PLANK) {
+#if APP_CFG_POSE_ROT90_CLOCKWISE
+        lv_label_set_text(ui_Running_Dir_Hint, UI_STR_DIR_HEAD_LEFT);
+#else
+        lv_label_set_text(ui_Running_Dir_Hint, UI_STR_DIR_HEAD_RIGHT);
+#endif
+        lv_obj_clear_flag(ui_Running_Dir_Hint, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+#endif
+    lv_obj_add_flag(ui_Running_Dir_Hint, LV_OBJ_FLAG_HIDDEN);
+}
+
 void ui_workout_show_running(void)
 {
     ui_workout_switch_screen(ui_Screen_Workout_Running);
@@ -1124,6 +1149,8 @@ void ui_workout_show_running(void)
     s_render_sig_valid = 0u; /* 进页强制重绘一次 */
     /* 上一组的次数/得分/时长/节奏全部清空（否则会带着旧数据进新一组）。 */
     ui_reset_running_labels();
+    /* 俯卧撑/平板显示"请头朝左/右侧卧"，深蹲隐藏。 */
+    ui_show_dir_hint();
 }
 
 void ui_workout_show_result(void)
@@ -1586,6 +1613,67 @@ static inline void ui_infer_delay(TickType_t *next, TickType_t period)
     }
 }
 
+/* ---------------- 俯卧撑/平板：推理输入旋转 90° ----------------
+ *
+ * 动机：YOLO11n-pose 对方位敏感，人"横躺"时命中率明显下降，而俯卧撑/平板
+ * 支撑时人体本来就是横的。把**推理输入**转 90° 后模型看到的是"竖着的人"，
+ * 识别率恢复；模型输出的关键点再反变换回原图坐标，所以：
+ *   - 视频预览不旋转（用户看到的仍是正常横卧画面）
+ *   - 骨架画在原图坐标系（不会"扭着"）
+ *   - pose_eval / 角度 / 评分逻辑完全不动
+ * 深蹲（WORKOUT_SQUAT）完全不经过这里，行为与改动前一致。
+ */
+static inline uint8_t ui_pose_need_rot90(void)
+{
+#if APP_CFG_POSE_ROT90_ENABLE
+    return (uint8_t)((s_mode == WORKOUT_PUSHUP || s_mode == WORKOUT_PLANK) ? 1u : 0u);
+#else
+    return 0u;
+#endif
+}
+
+/* RGB565 旋转 90°：src 为 w×h，dst 为 h×w。cw=1 顺时针、0 逆时针。
+ * 正变换（cw）：x' = h-1-y, y' = x
+ * 正变换（ccw）：x' = y,    y' = w-1-x */
+static void ui_rot90_rgb565(const uint8_t *src, uint8_t *dst,
+                            uint16_t w, uint16_t h, uint8_t cw)
+{
+    const uint16_t *s = (const uint16_t *)src;
+    uint16_t *d = (uint16_t *)dst;
+    for (uint16_t y = 0u; y < h; ++y) {
+        const uint16_t *row = s + (size_t)y * w;
+        for (uint16_t x = 0u; x < w; ++x) {
+            uint16_t dx, dy;
+            if (cw != 0u) {
+                dx = (uint16_t)(h - 1u - y);
+                dy = x;
+            } else {
+                dx = y;
+                dy = (uint16_t)(w - 1u - x);
+            }
+            d[(size_t)dy * h + dx] = row[x];
+        }
+    }
+}
+
+/* 把模型输出的关键点从"旋转后坐标系"反变换回原图坐标系。
+ * cw 的反变换：x = y', y = h-1-x'
+ * ccw 的反变换：x = w-1-y', y = x' */
+static void ui_unrotate_kp(pose_frame_t *f, uint16_t w, uint16_t h, uint8_t cw)
+{
+    for (uint32_t i = 0u; i < (uint32_t)APP_KP_COUNT; ++i) {
+        const float xr = f->kp[i].x;
+        const float yr = f->kp[i].y;
+        if (cw != 0u) {
+            f->kp[i].x = yr;
+            f->kp[i].y = (float)(h - 1u) - xr;
+        } else {
+            f->kp[i].x = (float)(w - 1u) - yr;
+            f->kp[i].y = xr;
+        }
+    }
+}
+
 static void ui_pose_source_task(void *arg)
 {
     (void)arg;
@@ -1607,6 +1695,10 @@ static void ui_pose_source_task(void *arg)
          * 期间采集任务还会继续覆盖其它槽，拷贝后两边彻底隔离。 */
         uint16_t frame_w = 0u, frame_h = 0u;
         uint8_t have_frame = 0u;
+        /* 真正送进模型的缓冲与尺寸：深蹲用 s_infer_buf，俯卧撑/平板用旋转后的 s_rot_buf。 */
+        const uint8_t *infer_src = s_infer_buf;
+        uint16_t infer_w = 0u, infer_h = 0u;
+        uint8_t need_rot = 0u;
         const uint8_t src_idx = s_display_idx;
         if (src_idx < UI_FRAME_SLOTS && s_pose_frames[src_idx] != NULL && s_infer_buf != NULL) {
             frame_w = s_frame_w[src_idx];
@@ -1615,6 +1707,18 @@ static void ui_pose_source_task(void *arg)
             if (frame_w > 0u && frame_h > 0u && frame_bytes <= APP_CFG_CAMERA_SNAPSHOT_BYTES) {
                 memcpy(s_infer_buf, s_pose_frames[src_idx], frame_bytes);
                 have_frame = 1u;
+                infer_w = frame_w;
+                infer_h = frame_h;
+                /* 俯卧撑/平板：把推理输入旋转 90°，让模型看到"竖着的人"。
+                 * 关键点在模型返回后立即反变换回原图坐标（见 ui_unrotate_kp）。 */
+                need_rot = ui_pose_need_rot90();
+                if (need_rot != 0u && s_rot_buf != NULL) {
+                    ui_rot90_rgb565(s_infer_buf, s_rot_buf, frame_w, frame_h,
+                                    APP_CFG_POSE_ROT90_CLOCKWISE);
+                    infer_src = s_rot_buf;
+                    infer_w = frame_h;      /* 旋转 90° 后宽高交换 */
+                    infer_h = frame_w;
+                }
             }
         }
 
@@ -1639,8 +1743,13 @@ static void ui_pose_source_task(void *arg)
         uint8_t use_model = 0u;
         if (have_frame != 0u && s_model_ready != 0u) {
             pose_model_stats_t model_stats;
-            if (pose_model_run(s_infer_buf, frame_w, frame_h, &pkt->frame, &model_stats) != 0u) {
+            if (pose_model_run(infer_src, infer_w, infer_h, &pkt->frame, &model_stats) != 0u) {
                 use_model = 1u;
+                /* 旋转推理输出的关键点属于"旋转后坐标系"，必须立刻反变换回原图，
+                 * 否则骨架、角度、评分全部错位。 */
+                if (need_rot != 0u) {
+                    ui_unrotate_kp(&pkt->frame, frame_w, frame_h, APP_CFG_POSE_ROT90_CLOCKWISE);
+                }
                 s_model_ok_cnt++;
                 s_last_box_score = pkt->frame.box_score;
                 s_last_valid_kp = pkt->frame.valid_kp_count;
@@ -1794,6 +1903,17 @@ void ui_workout_init(void)
     if (s_infer_buf == NULL) {
         ESP_LOGW(TAG, "infer frame buffer unavailable");
     }
+    /* 俯卧撑/平板旋转推理输入用的副本。分配失败不影响深蹲，
+     * 但俯卧撑/平板会退回"不旋转"的旧行为。 */
+    s_rot_buf = (uint8_t *)heap_caps_aligned_calloc(64, 1, APP_CFG_CAMERA_SNAPSHOT_BYTES,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_rot_buf == NULL) {
+        ESP_LOGW(TAG, "rotate buffer unavailable, pushup/plank will infer on the raw frame");
+    } else {
+        ESP_LOGI(TAG, "pose rotate90 for pushup/plank: %s (head must be on the %s)",
+                 APP_CFG_POSE_ROT90_ENABLE ? "enabled" : "disabled",
+                 APP_CFG_POSE_ROT90_CLOCKWISE ? "left" : "right");
+    }
     s_grab_idx = 0u;
     s_display_idx = UI_NO_FRAME_IDX;
     s_pose_seq = 0u;
@@ -1878,6 +1998,10 @@ void ui_workout_deinit(void)
     if (s_infer_buf != NULL) {
         heap_caps_free(s_infer_buf);
         s_infer_buf = NULL;
+    }
+    if (s_rot_buf != NULL) {
+        heap_caps_free(s_rot_buf);
+        s_rot_buf = NULL;
     }
     if (s_ppa_srm != NULL) {
         (void)ppa_unregister_client(s_ppa_srm);

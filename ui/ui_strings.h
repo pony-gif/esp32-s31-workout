@@ -83,6 +83,11 @@
 #define UI_STR_ERR_ASYMMETRY      "左右不对称"
 #define UI_STR_ERR_ARM_ABDUCTION  "手臂外展过大"
 
+/* 俯卧撑/平板的方向提示文案。选哪一个由 ui_workout.c 依据
+ * APP_CFG_POSE_ROT90_CLOCKWISE 决定（顺时针=头朝左，逆时针=头朝右）。 */
+#define UI_STR_DIR_HEAD_LEFT      "← 请头朝左侧卧"
+#define UI_STR_DIR_HEAD_RIGHT     "→ 请头朝右侧卧"
+
 /* 页面 C · 训练结果（大标题保留英文） */
 #define UI_STR_RESULT_TITLE       "result"
 #define UI_STR_RESULT_TOTAL       "总次数"

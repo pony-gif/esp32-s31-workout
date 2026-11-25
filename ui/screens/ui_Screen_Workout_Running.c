@@ -38,6 +38,9 @@ lv_obj_t * ui_Running_Tempo_Value = NULL;
 lv_obj_t * ui_Running_Person_Value = NULL;
 /* 画布顶层提示与倒计时大字（创建在 canvas 之后，天然盖在视频上） */
 lv_obj_t * ui_Running_Hint_Label = NULL;
+/* 俯卧撑/平板的方向提示：叠在视频顶部（俯卧撑时画面上方那块本来就是空的）。
+ * 深蹲不显示，文案由 ui_workout.c 按 APP_CFG_POSE_ROT90_CLOCKWISE 选择。 */
+lv_obj_t * ui_Running_Dir_Hint = NULL;
 lv_obj_t * ui_Running_Countdown_Label = NULL;
 lv_obj_t * ui_Running_Btn_Start = NULL;
 lv_obj_t * ui_Running_Btn_Pause = NULL;
@@ -207,6 +210,18 @@ void ui_Screen_Workout_Running_screen_init(void)
                                 lv_color_hex(APP_CFG_UI_SKIN_ACCENT), 0);
     lv_obj_add_flag(ui_Running_Countdown_Label, LV_OBJ_FLAG_HIDDEN);   /* 默认隐藏 */
 
+    /* 方向提示：叠在视频顶部（俯卧撑时人的头在左侧、画面上方是空的）。
+     * 默认隐藏，只在俯卧撑/平板时由 ui_workout.c 打开并设置文案。 */
+    ui_Running_Dir_Hint = ui_workout_make_label(ui_Screen_Workout_Running,
+                                               UI_STR_DIR_HEAD_LEFT,
+                                               canvas_x, canvas_y, canvas_w, 36);
+    lv_obj_set_style_text_align(ui_Running_Dir_Hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_bg_color(ui_Running_Dir_Hint, lv_color_hex(APP_CFG_UI_SKIN_HEADER), 0);
+    lv_obj_set_style_bg_opa(ui_Running_Dir_Hint, LV_OPA_70, 0);
+    lv_obj_set_style_pad_all(ui_Running_Dir_Hint, 6, 0);
+    lv_obj_set_style_radius(ui_Running_Dir_Hint, APP_CFG_UI_SKIN_RADIUS, 0);
+    lv_obj_add_flag(ui_Running_Dir_Hint, LV_OBJ_FLAG_HIDDEN);
+
     /* ---------- 右侧 320px 参数看板 ---------- */
     /* 顶部系统状态：三组「标签 + 数值」，中文标签用项目字库（20px），数值用 Montserrat 18px。 */
     (void)ui_workout_make_panel(ui_Screen_Workout_Running,
@@ -357,6 +372,7 @@ void ui_Screen_Workout_Running_screen_destroy(void)
     ui_Running_Tempo_Value = NULL;
     ui_Running_Person_Value = NULL;
     ui_Running_Hint_Label = NULL;
+    ui_Running_Dir_Hint = NULL;
     ui_Running_Countdown_Label = NULL;
     ui_Running_Btn_Start = NULL;
     ui_Running_Btn_Pause = NULL;

@@ -35,6 +35,8 @@ extern lv_obj_t * ui_Running_Person_Value;
 extern lv_obj_t * ui_Running_Tempo_Value;   /* 主卡「节奏」：本次 rep 用时 */
 /* 画布顶层提示（暂停时显示）与倒计时大字 */
 extern lv_obj_t * ui_Running_Hint_Label;
+/* 俯卧撑/平板的方向提示（“← 请头朝左侧卧”）。深蹲时隐藏。 */
+extern lv_obj_t * ui_Running_Dir_Hint;
 extern lv_obj_t * ui_Running_Countdown_Label;
 extern lv_obj_t * ui_Running_Btn_Start;
 extern lv_obj_t * ui_Running_Btn_Pause;
