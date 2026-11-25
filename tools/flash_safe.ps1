@@ -18,7 +18,7 @@
     串口，默认 COM6
 
 .PARAMETER Baud
-    烧写波特率，默认 230400
+    烧写波特率，默认 460800
 
 .PARAMETER BuildDir
     构建目录，默认 build
@@ -28,7 +28,7 @@
 #>
 param(
     [string]$Port = 'COM6',
-    [int]$Baud = 230400,
+    [int]$Baud = 460800,
     [string]$BuildDir = 'build'
 )
 
@@ -69,25 +69,6 @@ if ((Test-Path -LiteralPath $sdk)) {
     }
 }
 
-# ---- 3) 清理可能占用串口的残留 python ----
-$strays = Get-Process python, python3 -ErrorAction SilentlyContinue
-if ($strays) {
-    foreach ($p in $strays) {
-        Write-Host "killing stray $($p.ProcessName) PID=$($p.Id) (may hold $Port)"
-        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-    }
-    Start-Sleep -Milliseconds 600
-}
-
-# ---- 4) 端口可用性 ----
-try {
-    $probe = New-Object System.IO.Ports.SerialPort $Port, 115200
-    $probe.Open()
-    $probe.Close()
-} catch {
-    throw "port $Port is busy: $($_.Exception.Message)"
-}
-Write-Host "$Port is free." -ForegroundColor Green
 
 # ---- 5) 全量烧录（3 段，不复位）----
 $esptoolArgs = @(
