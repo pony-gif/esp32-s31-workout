@@ -106,6 +106,23 @@
  * ========================================================================== */
 #define APP_CFG_VOICE_ERR_WINDOW_MS     (10000u) /* 单位: ms；[开题报告原文] 10 s 窗口 */
 #define APP_CFG_VOICE_ERR_MAX_IN_WINDOW (2u)     /* 单位: 次；[开题报告原文] 窗口内 ≤2 次错误提示 */
+
+/* ---- 语音提示（2026-11-26，见 docs §15.34） ----
+ * 素材：16 kHz / 16 bit / 单声道 PCM，Windows 中文 TTS 离线生成后 EMBED_FILES 嵌入。
+ * 播放：16k 单声道 → 线性插值到 48k 立体声 → ES8389。
+ * 资源：带宽 0.183 MB/s（相对 LCD bounce 34.6 MB/s 可忽略）；CPU <1%（大部分时间阻塞在 I2S DMA）。
+ *
+ * 任务放 core0 而不是 core1：训练页 core1 已被推理占满（~99.7%），
+ * core0 的 92.4% 里还够塞 1~2%。优先级 2 低于 LVGL(5) 与 video_grab(3)，
+ * 播报永远不会抢 UI 的时间片；空闲时永久阻塞在队列上 → 稳态 0% CPU。 */
+#define APP_CFG_VOICE_ENABLE            (1)
+#define APP_CFG_VOICE_TASK_CORE         (0)
+#define APP_CFG_VOICE_TASK_PRIO         (2)
+#define APP_CFG_VOICE_TASK_STACK_BYTES  (6144)
+#define APP_CFG_VOICE_QUEUE_LEN         (6)
+/* 同一条短语在这个窗口内不重复播（推理 3~4 fps，错误会连发）。 */
+#define APP_CFG_VOICE_MIN_REPEAT_MS     (1500u)
+#define APP_CFG_VOICE_VOLUME            (70)
 #define APP_CFG_PRAISE_STREAK          (3u)      /* 单位: 次；[开题报告原文] 连续 3 次正确给肯定反馈 */
 #define APP_CFG_TRAIN_HINT_MAX         (20u)     /* 单位: 次；[开题报告原文] 单次训练提示总量上限 */
 

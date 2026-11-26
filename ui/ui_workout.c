@@ -36,6 +36,7 @@
 #include "freertos/task.h"
 #include "bsp/button.h"
 #include "iot_button.h"
+#include "voice_prompt.h"
 
 static const char *TAG = "ui_workout";
 
@@ -920,6 +921,36 @@ static pose_error_t ui_err_hint_debounce(pose_error_t raw)
     return 0u;
 }
 
+/* 把已确认的错误位映射成一条语音提示。
+ *
+ * 只在「训练页 + 已开始训练」时播：待开始/倒计时/暂停时念错误没有意义。
+ * 优先级用 LOW，因此还会受 voice_prompt_play() 里 10 s / ≤2 次 的节流约束
+ * （APP_CFG_VOICE_ERR_WINDOW_MS / _MAX_IN_WINDOW，开题报告原文要求）。
+ * 顺序即优先级：一次只念一条，多个错误同时存在时念排在前面的。 */
+static void ui_voice_for_error(pose_error_t mask)
+{
+    if (mask == 0u || s_on_running_page == 0u || s_paused != 0u || s_countdown_left != 0u) {
+        return;
+    }
+    static const struct {
+        pose_error_t   err;
+        voice_prompt_t id;
+    } map[] = {
+        { POSE_ERR_KNEE_VALGUS, VOICE_PROMPT_KNEE },
+        { POSE_ERR_SAG,         VOICE_PROMPT_HIP_SAG },
+        { POSE_ERR_HIP_RAISE,   VOICE_PROMPT_HIP_PIKE },
+        { POSE_ERR_RANGE_SHORT, VOICE_PROMPT_RANGE },
+        { POSE_ERR_TRUNK_LEAN,  VOICE_PROMPT_TRUNK },
+        { POSE_ERR_ASYMMETRY,   VOICE_PROMPT_ASYMMETRY },
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); ++i) {
+        if ((mask & map[i].err) != 0u) {
+            voice_prompt_play(map[i].id, VOICE_PRIO_LOW);
+            return;
+        }
+    }
+}
+
 void ui_workout_render_eval(const eval_result_t *r)
 {
     if (r == NULL) {
@@ -1005,6 +1036,8 @@ void ui_workout_render_eval(const eval_result_t *r)
             s_err_shown = hint;
             lv_label_set_text(ui_Running_Error_Label, ui_error_text(hint));
             s_label_updates++;
+            /* 同一处去抖结果也驱动语音：文字与播报永远一致，不会一个有一个没有。 */
+            ui_voice_for_error(hint);
         }
     }
     /* 节奏：最近一次 rep 用时（毫秒），成熟健身 App 的 tempo 指标。 */
@@ -1281,6 +1314,8 @@ static void ui_begin_training(void)
     ui_show_waiting_hint(false);
     ui_show_countdown(false, 0u);
     ui_update_label_if_changed(ui_Running_Time_Value, UI_STR_FMT_TIME, 0u);
+    /* 倒计时结束、正式开始：播「开始训练」。 */
+    voice_prompt_play(VOICE_PROMPT_START, VOICE_PRIO_MID);
 }
 
 static void handle_command(sys_event_t evt, int32_t value)
@@ -1317,12 +1352,20 @@ static void handle_command(sys_event_t evt, int32_t value)
         s_countdown_tick_ms = lv_tick_get();
         ui_show_waiting_hint(false);
         ui_show_countdown(true, s_countdown_left);
+        /* 3-2-1 倒计时开始：播「三，二，一」（素材本身约 2.2 s，正好铺满倒计时）。 */
+        voice_prompt_play(VOICE_PROMPT_COUNTDOWN, VOICE_PRIO_MID);
         break;
-    case EVT_CMD_PAUSE:
+    case EVT_CMD_PAUSE: {
+        /* 只在「进入暂停」时播「已暂停」；恢复不播，免得每次继续都念一遍。 */
+        const uint8_t was_paused = s_paused;
         s_paused = (uint8_t)(s_paused == 0u ? 1u : 0u);
         /* 恢复时重置计时基准，暂停期间的时间不计入训练时长。 */
         s_last_train_tick_ms = lv_tick_get();
+        if (was_paused == 0u && s_paused != 0u) {
+            voice_prompt_play(VOICE_PROMPT_PAUSED, VOICE_PRIO_MID);
+        }
         break;
+    }
     case EVT_CMD_END:
         s_paused = 1u;
         ui_workout_show_result();
@@ -1341,6 +1384,13 @@ static void handle_command(sys_event_t evt, int32_t value)
         break;
     case EVT_SET_COMPLETE:
         ui_refresh_result_page();
+        break;
+    case EVT_REP_COUNTED:
+        /* 完成一次动作、当前没有已确认的错误 → 鼓励一句「很好」。
+         * 受低优先级节流（1.5 s 去抖 + 10 s 内 ≤2 次）约束，不会每个 rep 都念。 */
+        if (s_err_shown == 0u) {
+            voice_prompt_play(VOICE_PROMPT_GOOD, VOICE_PRIO_LOW);
+        }
         break;
     default:
         break;
@@ -1968,6 +2018,9 @@ void ui_workout_init(void)
     s_scale_warn_logged = 0u;
     s_last_log_tick = lv_tick_get();
     s_last_status_tick = s_last_log_tick;
+
+    /* 语音提示任务（core0 / prio 2）。失败只影响播报，不影响训练。 */
+    (void)voice_prompt_init();
 
     app_event_bus_config_t cfg = {
         .queue_length = APP_CFG_UI_WORKOUT_QUEUE_LEN,

@@ -46,6 +46,7 @@ idf_component_register(
         "pose_eval.c"
         "pose_model.cpp"
         "device_usage.c"
+        "voice_prompt.c"
         ${FACTORY_OPTIONAL_SRCS}
         ${WORKOUT_UI_SRCS}
     INCLUDE_DIRS "."
@@ -55,6 +56,20 @@ idf_component_register(
              esp_wifi esp_netif esp_event nvs_flash bt ieee802154
              esp_video esp_cam_sensor spi_flash esp_app_format
              espressif__esp-dl
+    # 语音提示素材：16 kHz / 16 bit / 单声道裸 PCM（已剥离 WAV 头），
+    # 由 tools/gen_voice_prompts.ps1 用 Windows 中文 TTS 生成。
+    # memory-mapped，运行时零解码、零 malloc；10 句合计约 228 KB。
+    EMBED_FILES
+        "voice_pcm/p00_start.pcm"
+        "voice_pcm/p01_countdown.pcm"
+        "voice_pcm/p02_good.pcm"
+        "voice_pcm/p03_knee.pcm"
+        "voice_pcm/p04_hip_sag.pcm"
+        "voice_pcm/p05_hip_pike.pcm"
+        "voice_pcm/p06_range.pcm"
+        "voice_pcm/p07_trunk.pcm"
+        "voice_pcm/p08_paused.pcm"
+        "voice_pcm/p09_asymmetry.pcm"
 )
 
 # ESP-DL 模型随固件烧录到独立 Flash 分区 "model"（见 partitions.csv）。

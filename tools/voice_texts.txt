@@ -1,0 +1,12 @@
+# 语音提示文本表（UTF-8，供 gen_voice.ps1 读取；脚本本身保持纯 ASCII 以免 PS5.1 编码坑）
+# 格式: id|文本|语速(-10..10)
+p00_start|开始训练|2
+p01_countdown|三，二，一|-2
+p02_good|很好|5
+p03_knee|注意膝盖|3
+p04_hip_sag|塌腰了|3
+p05_hip_pike|撅臀了|3
+p06_range|幅度不够|3
+p07_trunk|躯干前倾|3
+p08_paused|已暂停|2
+p09_asymmetry|左右不对称|3
