@@ -1370,9 +1370,9 @@ void ui_workout_on_hw_button(int button_index, int button_event)
      * 按键回调运行在按键任务里，这里只投递事件，绝不触碰 LVGL。 */
     if (button_event == BUTTON_LONG_PRESS_START) {
         if (button_index == BSP_BUTTON_VOLUP) {
-            ui_workout_dispatch(EVT_CMD_ADJUST_HEIGHT, 5);    /* +5 cm */
+            ui_workout_dispatch(EVT_CMD_ADJUST_HEIGHT, 1);    /* +5 cm */
         } else if (button_index == BSP_BUTTON_VOLDOWN) {
-            ui_workout_dispatch(EVT_CMD_ADJUST_HEIGHT, -5);   /* -5 cm */
+            ui_workout_dispatch(EVT_CMD_ADJUST_HEIGHT, -1);   /* -5 cm */
         }
         return;
     }
@@ -1586,6 +1586,9 @@ static void ui_timer_cb(lv_timer_t *timer)
         case EVT_CMD_REPEAT_DEMO:
         case EVT_CMD_SHOW_RESULT:
         case EVT_CMD_START_COUNTDOWN:
+        /* 按键长按调身高也必须在这里放行，否则事件投进总线后落到 default 被丢弃
+         * （handle_command 里虽然写了 case，但根本走不到）。2026-11-26 修。 */
+        case EVT_CMD_ADJUST_HEIGHT:
             handle_command((sys_event_t)evt.type, evt.value);
             break;
         default:

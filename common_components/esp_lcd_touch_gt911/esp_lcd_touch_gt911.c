@@ -100,6 +100,15 @@ static const char *TAG = "gt911";
  * 100 ms，这里取 150 ms 留 50% 余量）。单轮因此从 ~900 ms 降到 ~350 ms。 */
 #define GT911_RECOVER_RELEASE_MS       (150)
 
+/* [PROJECT MOD 2026-11-26] I2C 事务计数日志。
+ * 必须定义在使用它的 gt911_txn_account()/gt911_txn_log_periodic() 之前，
+ * 否则 `#if GT911_TXN_LOG_PERIOD_MS > 0` 会把未定义标识符当作 0，
+ * 日志分支静默消失（踩过）。
+ *  - GT911_TXN_LOG_PERIOD_MS: 周期汇总一行（0 = 关闭）。
+ *  - GT911_LOG_EVERY_TXN   : 1 = 每次事务打一行递增计数（会刷屏，仅排查用）。 */
+#define GT911_TXN_LOG_PERIOD_MS       (5000)
+#define GT911_LOG_EVERY_TXN           (0)
+
 /* Runtime transfer failures. One retry after a short back-off absorbs the case
  * where another device on the shared bus held it for longer than the transfer
  * timeout; the recovery only counts the failures a retry did not fix.
@@ -265,12 +274,75 @@ typedef struct {
 
 static esp_err_t gt911_recover(gt911_driver_data_t *drv);
 
+/* [PROJECT MOD 2026-11-26] I2C 事务计数（每一条真实的 i2c_master_* 调用算一次）。
+ * 只读不改逻辑，方便在串口上核对"降频是否真的生效"。 */
+static uint32_t s_txn_read;        /*!< 读事务累计 */
+static uint32_t s_txn_write;       /*!< 写事务累计 */
+static uint32_t s_txn_read_log;    /*!< 上一次汇总打印时的快照 */
+static uint32_t s_txn_write_log;
+static TickType_t s_txn_log_tick;  /*!< 上一次汇总打印的时刻 */
+
+/* 一次事务结束后的记账 + 可选打印。 */
+static void gt911_txn_account(bool is_write, uint16_t reg, esp_err_t ret)
+{
+    /* 三元表达式的结果是右值，不能直接 ++，先取指针再自增。 */
+    uint32_t *counter = is_write ? &s_txn_write : &s_txn_read;
+    const uint32_t n = ++(*counter);
+
+#if GT911_LOG_EVERY_TXN
+    /* 每次事务一行递增计数（排查用，移动时会刷屏）。 */
+    ESP_LOGI(TAG, "[i2c] txn %s #%u reg=0x%04X %s", is_write ? "W" : "R", (unsigned)n,
+             (unsigned)reg, esp_err_to_name(ret));
+#else
+    (void)ret;
+    (void)reg;
+#endif
+    (void)n;
+}
+
+/* 周期汇总：一行说明这段窗口里 GT911 到底占了多少次 I2C。
+ * 由 gt911_read_data() 每次进入时调用（它本来就被 LVGL 周期性调用）。 */
+static void gt911_txn_log_periodic(void)
+{
+#if GT911_TXN_LOG_PERIOD_MS > 0
+    const TickType_t now = xTaskGetTickCount();
+
+    if (s_txn_log_tick == 0) {
+        s_txn_log_tick = now;
+        return;
+    }
+    if ((now - s_txn_log_tick) < pdMS_TO_TICKS(GT911_TXN_LOG_PERIOD_MS)) {
+        return;
+    }
+
+    const uint32_t d_read = s_txn_read - s_txn_read_log;
+    const uint32_t d_write = s_txn_write - s_txn_write_log;
+    const uint32_t d_total = d_read + d_write;
+    const uint32_t win_ms = (uint32_t)(now - s_txn_log_tick) * portTICK_PERIOD_MS;
+    const uint32_t per_s = (win_ms > 0u) ? (d_total * 1000u / win_ms) : 0u;
+
+    ESP_LOGI(TAG, "[i2c] txn %ums: read=%u write=%u total=%u (%u/s) | cum read=%u write=%u",
+             (unsigned)win_ms, (unsigned)d_read, (unsigned)d_write, (unsigned)d_total,
+             (unsigned)per_s, (unsigned)s_txn_read, (unsigned)s_txn_write);
+
+    s_txn_read_log = s_txn_read;
+    s_txn_write_log = s_txn_write;
+    s_txn_log_tick = now;
+#else
+    /* 宏为 0：不打印，也不要在两端之间保留未用变量告警。 */
+    s_txn_read_log = s_txn_read;
+    s_txn_write_log = s_txn_write;
+#endif
+}
+
 static esp_err_t gt911_i2c_read(gt911_driver_data_t *drv, uint16_t reg, uint8_t *data, size_t len)
 {
     const uint8_t reg_bytes[2] = { (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF) };
 
-    return i2c_master_transmit_receive(drv->dev, reg_bytes, sizeof(reg_bytes), data, len,
-                                       (int)drv->timeout_ms);
+    const esp_err_t ret = i2c_master_transmit_receive(drv->dev, reg_bytes, sizeof(reg_bytes), data, len,
+                                                      (int)drv->timeout_ms);
+    gt911_txn_account(false, reg, ret);
+    return ret;
 }
 
 static esp_err_t gt911_i2c_write(gt911_driver_data_t *drv, uint16_t reg, const uint8_t *data, size_t len)
@@ -289,7 +361,9 @@ static esp_err_t gt911_i2c_write(gt911_driver_data_t *drv, uint16_t reg, const u
         memcpy(&buf[2], data, len);
     }
 
-    return i2c_master_transmit(drv->dev, buf, len + 2, (int)drv->timeout_ms);
+    const esp_err_t ret = i2c_master_transmit(drv->dev, buf, len + 2, (int)drv->timeout_ms);
+    gt911_txn_account(true, reg, ret);
+    return ret;
 }
 
 /* --- Transfer wrappers (bus contention and failure accounting) -------------
@@ -1752,25 +1826,25 @@ static esp_err_t gt911_fetch_report(esp_lcd_touch_handle_t tp, gt911_driver_data
  * 触摸响应不依赖它：真有报告时 INT 拉低，门控直接放行。 */
 #define GT911_INT_GATE_FORCE_MS   (1000)
 
-/* [PROJECT MOD 2026-11-26] 触摸降采样：只做"点击"，不再追每一条移动报告。
+/* [PROJECT MOD 2026-11-26] 这个"驱动层限速"方案**已废弃，保持为 0**。
  *
- * 背景：LVGL 的 indev read_timer 是 LV_DEF_REFR_PERIOD = 15 ms，即每秒问驱动
- * 66.7 次。手指在屏上移动时 GT911 会不断产生新报告并把 INT 拉低，于是每一次
- * 询问都真的落到总线上，且一次询问 = 3 个事务（读 header + 读点块 + 写清零），
- * 合计约 200 事务/秒 —— 这是全部 I2C 争用（clear bus failed / transfer failed）
- * 的主要来源，而本项目的 UI 全是按钮点击，根本用不到这么高的采样率。
+ * 原意：已按住时不读 I2C，把移动期间的事务从 200/s 压到 75/s。
+ * 实测后果（现场复现）：**点一下变成双击**。原因是 GT911 的报告必须被
+ * "读 header + 读点块 + 写 0x814E=0" 完整消费掉，控制器才会产生下一条；
+ * 跳过读 → 旧报告留在 buffer 里 → 下一次读又拿到同一条并再次 publish →
+ * LVGL 看到 points 从 0 变 1 = 第二次按下 → 双击。
+ * 另外"READY 但 0 点"必须走 gt911_fetch_report() 里的 confirm 握手再清，
+ * 否则会触发芯片自复位，这条捷径连这一步也绕过了。
  *
- * 做法：**已按住（drv->touching）时**限制两次读之间的最小间隔。未按下时
- * 不限速，保证"手指一落屏就能立刻读到按下"；抬起报告最多晚一个间隔
- * （40 ms），对点击判定无感。
+ * 正确做法见 common_components/esp32_s31_korvo/esp32_s31_korvo.c：
+ * **降低 LVGL touch indev 的读取周期**（BSP_TOUCH_INDEV_PERIOD_MS）。
+ * 那样每次仍是完整的一次读取（报告被正常消费），只是问的次数变少，
+ * 事务数同样线性下降，且不破坏协议。
  *
- * 代价与边界：
- *   - 移动期间的坐标采样率降到 25 Hz → 拖动/滑动手感变钝。本项目所有可滚动
- *     控件都已显式移除 LV_OBJ_FLAG_SCROLLABLE，没有拖拽需求，故无损。
- *   - 仍持续上报坐标（只是慢），因此 LVGL 的按下/长按/抬起判定都正常；
- *     "完全不上报移动"会破坏这些判定，所以这里是降采样而非停采。
- * 想恢复原始采样率：把本宏设为 0。 */
-#define GT911_TOUCH_MIN_READ_GAP_MS  (40)
+ * 想重新实验驱动层限速：改成 40，但要知道会引入双击。 */
+#define GT911_TOUCH_MIN_READ_GAP_MS  (0)
+
+#define GT911_TOUCH_MIN_READ_GAP_MS  (0)
 
 static uint32_t s_int_gate_skipped;   /*!< reads not issued: INT said "idle" */
 static uint32_t s_int_gate_reads;     /*!< reads actually issued */
@@ -1784,6 +1858,9 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
     gt911_driver_data_t *drv = (gt911_driver_data_t *)tp->config.driver_data;
 
     ESP_RETURN_ON_FALSE(drv != NULL, ESP_ERR_INVALID_STATE, TAG, "the driver state is missing");
+
+    /* I2C 事务计数汇总（GT911_TXN_LOG_PERIOD_MS 一行）。 */
+    gt911_txn_log_periodic();
 
     /* Quiet window after a failed check: skip the whole read - no I2C traffic,
      * no error line, no recovery - until the back-off expires. LVGL keeps asking
@@ -1827,15 +1904,17 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
             }
         }
 
-        /* [PROJECT MOD 2026-11-26] 已按住时降采样（见 GT911_TOUCH_MIN_READ_GAP_MS）：
-         * 移动中的报告只按 25 Hz 取，不再每条都读，把总线让给 codec / SCCB。
-         * 抬手报告最多晚一个间隔，点击判定不受影响。 */
-        if (GT911_TOUCH_MIN_READ_GAP_MS > 0 && drv->touching &&
+        /* [PROJECT MOD 2026-11-26] 已按住时降采样。**当前宏为 0，整段不编译**：
+         * 实测这个方案会让"点一下变双击"（跳过读 → 报告没被消费 → 重复 publish），
+         * 详见 GT911_TOUCH_MIN_READ_GAP_MS 的说明。降频改在 LVGL indev 层做。 */
+#if GT911_TOUCH_MIN_READ_GAP_MS > 0
+        if (drv->touching &&
             (xTaskGetTickCount() - drv->last_poll_tick) <
                 pdMS_TO_TICKS(GT911_TOUCH_MIN_READ_GAP_MS)) {
             s_int_gate_skipped++;
             return ESP_OK;
         }
+#endif
     } else if (drv->idle_poll_interval_ms > 0 && !drv->touching) {
         /* 只有拿不到 INT 时才需要按固定周期节流：INT 可用时"读不读"已经由门控
          * 决定，而且有手指时应当立即放行，不该再被 idle_poll_interval_ms 拖慢。 */

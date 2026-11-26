@@ -638,6 +638,26 @@ esp_err_t bsp_led_clear(void)
                                                       * 2026-11-25: 50 -> 100 ms。仅在拿不到 INT 时生效
                                                       * （INT 可用时门控决定读不读），这里只是兜底节流。 */
 
+/* [2026-11-26] LVGL 这一路 touch indev 的读取周期，默认是 LV_DEF_REFR_PERIOD = 15 ms。
+ *
+ * 为什么单独降频而不是改驱动：
+ *   驱动层"跳过读"会破坏 GT911 的报告消费协议（必须读 header + 读点块 + 写清零，
+ *   控制器才产生下一条），跳过 → 旧报告被重复 publish → **点一下变双击**（实测）。
+ *   所以改成"问得少一点"：每次仍是完整一次读取，事务数线性下降、协议不破坏。
+ *
+ * 数值权衡：
+ *   15 ms → 66.7 次/秒 × 3 事务 ≈ 200 事务/秒（移动时）
+ *   30 ms → 33.3 次/秒 × 3 事务 ≈ 100 事务/秒（−50%）
+ *   40 ms → 25   次/秒 × 3 事务 ≈  75 事务/秒（−62%）
+ *   取 30 ms：点击判定（按下/抬起各需一次报告）完全够用，且给长按判定留了 30 ms 粒度。
+ *   再往上调会开始影响"快速连点"的识别。
+ *
+ * 只能改这一路 indev 的 timer：LV_DEF_REFR_PERIOD 同时是 UI 渲染的基础周期，
+ * 改它会连带影响画面刷新节奏。 */
+#ifndef BSP_TOUCH_INDEV_PERIOD_MS
+#define BSP_TOUCH_INDEV_PERIOD_MS        (30)
+#endif
+
 /* Diagnostic probes of the shared bus, used when the controller does not come up
  * (see bsp_touch_diag_report()). The camera address is OV3660_SCCB_ADDR of
  * esp_cam_sensor, repeated here because this component does not depend on it. */
@@ -1427,6 +1447,17 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_config_t *config)
             s_touch_indev = esp_lv_adapter_register_touch(&touch_config);
             if (!s_touch_indev) {
                 ESP_LOGW(TAG, "register touch to LVGL adapter failed");
+            } else {
+                /* [PROJECT MOD 2026-11-26] 触摸读取降频（见 BSP_TOUCH_INDEV_PERIOD_MS）。
+                 * 必须在 LVGL 锁内改 timer：adapter 的注册只覆盖创建，不持有锁。 */
+                if (esp_lv_adapter_lock(-1) == ESP_OK) {
+                    lv_timer_t *read_timer = lv_indev_get_read_timer(s_touch_indev);
+                    if (read_timer != NULL) {
+                        lv_timer_set_period(read_timer, BSP_TOUCH_INDEV_PERIOD_MS);
+                        ESP_LOGI(TAG, "touch indev read period set to %d ms", BSP_TOUCH_INDEV_PERIOD_MS);
+                    }
+                    esp_lv_adapter_unlock();
+                }
             }
         }
     }
