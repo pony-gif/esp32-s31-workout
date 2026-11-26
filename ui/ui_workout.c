@@ -168,6 +168,10 @@ static TaskHandle_t s_grab_task;
 static volatile uint8_t s_mock_running;
 static volatile uint8_t s_paused;
 static volatile uint8_t s_on_running_page;
+/* 当前是否停在结果页：ADC 按键的 MODE 在结果页语义是"再来一组"，
+ * 在训练页是"开始/暂停"，两个页面 s_on_running_page 都是 0/1 之外的组合，
+ * 单靠它区分不开，所以单独记一个标志。 */
+static volatile uint8_t s_on_result_page;
 #if APP_CFG_UI_AUTOSTART_TRAINING
 static volatile uint8_t s_autostart_pending;   /* 实测用：等 LVGL 定时器切页 */
 #endif
@@ -1155,6 +1159,7 @@ void ui_workout_show_select(void)
 {
     ui_workout_switch_screen(ui_Screen_Workout_Select);
     s_on_running_page = 0u;
+    s_on_result_page = 0u;
     s_countdown_left = 0u;
     ui_show_waiting_hint(false);
     ui_show_countdown(false, 0u);
@@ -1186,6 +1191,7 @@ void ui_workout_show_running(void)
 {
     ui_workout_switch_screen(ui_Screen_Workout_Running);
     s_on_running_page = 1u;
+    s_on_result_page = 0u;
     /* 切换页面后清掉上一组的骨架与配对帧，避免旧骨架闪一下。 */
     memset(s_state.kp_x, 0, sizeof(s_state.kp_x));
     memset(s_state.kp_y, 0, sizeof(s_state.kp_y));
@@ -1205,6 +1211,7 @@ void ui_workout_show_result(void)
     /* 结果页控件在 init 中创建，init 之后才能填数值。 */
     ui_refresh_result_page();
     s_on_running_page = 0u;
+    s_on_result_page = 1u;
     s_countdown_left = 0u;
     ui_show_waiting_hint(false);
     ui_show_countdown(false, 0u);
@@ -1325,6 +1332,13 @@ static void handle_command(sys_event_t evt, int32_t value)
         s_paused = 1u;
         ui_workout_show_select();
         break;
+    case EVT_CMD_ADJUST_HEIGHT:
+        /* ADC 按键长按 VOL± ：只允许在选择页调身高（训练中改身高会打断尺度标定）。
+         * value 是 ±cm 步长，由 handle_command 在 ui_task 里落地到控件。 */
+        if (s_on_running_page == 0u && s_on_result_page == 0u && value != 0) {
+            ui_workout_adjust_height(value);
+        }
+        break;
     case EVT_SET_COMPLETE:
         ui_refresh_result_page();
         break;
@@ -1351,32 +1365,53 @@ void ui_workout_dispatch(sys_event_t evt, int32_t value)
 
 void ui_workout_on_hw_button(int button_index, int button_event)
 {
-    /* 只处理单击（与 main.c 已注册的 BUTTON_SINGLE_CLICK 对应）。
+    /* 长按：选择页调身高。
+     * 单击已被"切换动作"占用，所以身高复用同一对键的长按，两套操作不打架。
      * 按键回调运行在按键任务里，这里只投递事件，绝不触碰 LVGL。 */
+    if (button_event == BUTTON_LONG_PRESS_START) {
+        if (button_index == BSP_BUTTON_VOLUP) {
+            ui_workout_dispatch(EVT_CMD_ADJUST_HEIGHT, 5);    /* +5 cm */
+        } else if (button_index == BSP_BUTTON_VOLDOWN) {
+            ui_workout_dispatch(EVT_CMD_ADJUST_HEIGHT, -5);   /* -5 cm */
+        }
+        return;
+    }
+
     if (button_event != BUTTON_SINGLE_CLICK) {
         return;
     }
+
     switch (button_index) {
     case BSP_BUTTON_VOLUP: {  /* 上：在三个动作间循环，仍是标准 sys_event_t */
+        if (s_on_running_page != 0u || s_on_result_page != 0u) {
+            break;            /* 训练/结果页不改动作，避免误触把评估管线重建掉 */
+        }
         int32_t next = s_mode - 1;
         if (next < WORKOUT_SQUAT) next = WORKOUT_PLANK;
         ui_workout_dispatch(EVT_MODE_CHANGED, next);
         break;
     }
     case BSP_BUTTON_VOLDOWN: { /* 下：反向循环 */
+        if (s_on_running_page != 0u || s_on_result_page != 0u) {
+            break;
+        }
         int32_t next = s_mode + 1;
         if (next > WORKOUT_PLANK) next = WORKOUT_SQUAT;
         ui_workout_dispatch(EVT_MODE_CHANGED, next);
         break;
     }
-    case BSP_BUTTON_MODE:     /* 确认：选择页开始 / 训练页暂停 / 结果页再来一组 */
+    case BSP_BUTTON_MODE:
         if (s_on_running_page != 0u) {
-            ui_workout_dispatch(EVT_CMD_PAUSE, 0);
+            /* 训练页：待开始/暂停中 -> 走 3-2-1 倒计时（与触摸"开始"完全一致，
+             * 之前直接发 PAUSE 会跳过倒计时）；正在训练 -> 暂停。 */
+            ui_workout_dispatch((s_paused != 0u) ? EVT_CMD_START_COUNTDOWN : EVT_CMD_PAUSE, 0);
         } else {
+            /* 选择页：进入训练页（停在待开始态）；
+             * 结果页：再来一组（同样回到待开始态，再按一次 MODE 走倒计时）。 */
             ui_workout_dispatch(EVT_CMD_START, 0);
         }
         break;
-    case BSP_BUTTON_SET:      /* 返回：训练页结束 / 其它页回到选择页 */
+    case BSP_BUTTON_SET:      /* 返回：训练页结束看结果；其它页回选择页 */
         ui_workout_dispatch(s_on_running_page != 0u ? EVT_CMD_END : EVT_CMD_SWITCH_MODE, 0);
         break;
     default:

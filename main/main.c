@@ -525,6 +525,10 @@ static void factory_button_event_cb(void *button_handle, void *user_data)
             }
         }
 #endif /* CONFIG_APP_MUSIC_PLAYER_ENABLE */
+    } else if (event == BUTTON_LONG_PRESS_START) {
+        /* [2026-11-26] 长按转发给健身 UI：选择页用 VOL± 调身高（±5 cm）。
+         * 与单击的"切动作"互不干扰；iot_button 在长按触发后不会再补发 SINGLE_CLICK。 */
+        ui_workout_on_hw_button((int)button, (int)event);
     }
 }
 
@@ -535,6 +539,10 @@ static void factory_register_buttons(factory_demo_app_t *app)
         iot_button_register_cb(app->buttons[i], BUTTON_PRESS_DOWN, NULL, factory_button_event_cb, (void *)(intptr_t)i);
         iot_button_register_cb(app->buttons[i], BUTTON_PRESS_UP, NULL, factory_button_event_cb, (void *)(intptr_t)i);
         iot_button_register_cb(app->buttons[i], BUTTON_SINGLE_CLICK, NULL, factory_button_event_cb, (void *)(intptr_t)i);
+        /* [2026-11-26] 长按：选择页用 VOL± 调身高（单击已被"切动作"占用）。
+         * 只注册 START（长按触发一次），不注册 HOLD —— HOLD 是 100 ms 连发，
+         * 会在 iot_button 内部定时器里持续回调，而每次都要跨任务投递事件。 */
+        iot_button_register_cb(app->buttons[i], BUTTON_LONG_PRESS_START, NULL, factory_button_event_cb, (void *)(intptr_t)i);
         iot_button_register_cb(app->buttons[i], BUTTON_DOUBLE_CLICK, NULL, factory_button_event_cb, (void *)(intptr_t)i);
         iot_button_register_cb(app->buttons[i], BUTTON_PRESS_END, NULL, factory_button_event_cb, (void *)(intptr_t)i);
     }

@@ -197,7 +197,10 @@ typedef enum {
     EVT_SYS_ERROR        = 13,
     /* UI 扩展：训练页「开始」按钮 -> 3 秒倒计时后再开始训练。加在末尾，
      * 不改变已有事件取值（契约层与语音映射不受影响）。 */
-    EVT_CMD_START_COUNTDOWN = 14
+    EVT_CMD_START_COUNTDOWN = 14,
+    /* 选择页身高调节（ADC 按键长按 VOL±）。value 携带 ±cm 步长：
+     * 放在事件里而不是让按键任务直接调 lv_*，保证只有 ui_task 碰控件。 */
+    EVT_CMD_ADJUST_HEIGHT   = 15
 } sys_event_t;
 
 /* 固定宽度与对齐的编译期自检：C11 _Static_assert，PC 与 IDF 均可用。 */

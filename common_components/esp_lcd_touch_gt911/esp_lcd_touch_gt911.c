@@ -1752,6 +1752,26 @@ static esp_err_t gt911_fetch_report(esp_lcd_touch_handle_t tp, gt911_driver_data
  * 触摸响应不依赖它：真有报告时 INT 拉低，门控直接放行。 */
 #define GT911_INT_GATE_FORCE_MS   (1000)
 
+/* [PROJECT MOD 2026-11-26] 触摸降采样：只做"点击"，不再追每一条移动报告。
+ *
+ * 背景：LVGL 的 indev read_timer 是 LV_DEF_REFR_PERIOD = 15 ms，即每秒问驱动
+ * 66.7 次。手指在屏上移动时 GT911 会不断产生新报告并把 INT 拉低，于是每一次
+ * 询问都真的落到总线上，且一次询问 = 3 个事务（读 header + 读点块 + 写清零），
+ * 合计约 200 事务/秒 —— 这是全部 I2C 争用（clear bus failed / transfer failed）
+ * 的主要来源，而本项目的 UI 全是按钮点击，根本用不到这么高的采样率。
+ *
+ * 做法：**已按住（drv->touching）时**限制两次读之间的最小间隔。未按下时
+ * 不限速，保证"手指一落屏就能立刻读到按下"；抬起报告最多晚一个间隔
+ * （40 ms），对点击判定无感。
+ *
+ * 代价与边界：
+ *   - 移动期间的坐标采样率降到 25 Hz → 拖动/滑动手感变钝。本项目所有可滚动
+ *     控件都已显式移除 LV_OBJ_FLAG_SCROLLABLE，没有拖拽需求，故无损。
+ *   - 仍持续上报坐标（只是慢），因此 LVGL 的按下/长按/抬起判定都正常；
+ *     "完全不上报移动"会破坏这些判定，所以这里是降采样而非停采。
+ * 想恢复原始采样率：把本宏设为 0。 */
+#define GT911_TOUCH_MIN_READ_GAP_MS  (40)
+
 static uint32_t s_int_gate_skipped;   /*!< reads not issued: INT said "idle" */
 static uint32_t s_int_gate_reads;     /*!< reads actually issued */
 static uint32_t s_int_gate_forced;    /*!< reads issued by the 500 ms watchdog */
@@ -1805,6 +1825,16 @@ static esp_err_t gt911_read_data(esp_lcd_touch_handle_t tp)
                 s_int_gate_skipped++;
                 return ESP_OK;      /* idle: no I2C traffic, no error line */
             }
+        }
+
+        /* [PROJECT MOD 2026-11-26] 已按住时降采样（见 GT911_TOUCH_MIN_READ_GAP_MS）：
+         * 移动中的报告只按 25 Hz 取，不再每条都读，把总线让给 codec / SCCB。
+         * 抬手报告最多晚一个间隔，点击判定不受影响。 */
+        if (GT911_TOUCH_MIN_READ_GAP_MS > 0 && drv->touching &&
+            (xTaskGetTickCount() - drv->last_poll_tick) <
+                pdMS_TO_TICKS(GT911_TOUCH_MIN_READ_GAP_MS)) {
+            s_int_gate_skipped++;
+            return ESP_OK;
         }
     } else if (drv->idle_poll_interval_ms > 0 && !drv->touching) {
         /* 只有拿不到 INT 时才需要按固定周期节流：INT 可用时"读不读"已经由门控
