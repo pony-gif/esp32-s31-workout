@@ -1402,9 +1402,19 @@ void ui_workout_on_hw_button(int button_index, int button_event)
     }
     case BSP_BUTTON_MODE:
         if (s_on_running_page != 0u) {
-            /* 训练页：待开始/暂停中 -> 走 3-2-1 倒计时（与触摸"开始"完全一致，
-             * 之前直接发 PAUSE 会跳过倒计时）；正在训练 -> 暂停。 */
-            ui_workout_dispatch((s_paused != 0u) ? EVT_CMD_START_COUNTDOWN : EVT_CMD_PAUSE, 0);
+            if (s_paused == 0u) {
+                /* 正在训练 -> 暂停。 */
+                ui_workout_dispatch(EVT_CMD_PAUSE, 0);
+            } else if (s_train_ms == 0u) {
+                /* 还没开始过（待开始态）：走 3-2-1 倒计时，与触摸"开始"一致。
+                 * 旧版这里直接发 PAUSE，会跳过倒计时。 */
+                ui_workout_dispatch(EVT_CMD_START_COUNTDOWN, 0);
+            } else {
+                /* 训练中途暂停后再按：直接继续。
+                 * 注意不能走 START_COUNTDOWN —— 它会把 s_train_ms 清零，
+                 * 已经练了多久就丢了。 */
+                ui_workout_dispatch(EVT_CMD_PAUSE, 0);
+            }
         } else {
             /* 选择页：进入训练页（停在待开始态）；
              * 结果页：再来一组（同样回到待开始态，再按一次 MODE 走倒计时）。 */
