@@ -445,12 +445,24 @@ _Static_assert(APP_CFG_MOCK_KP_SCORE_LOST < APP_CFG_KP_SCORE_MIN,
  * 动作"才不触发，导致用户一动就被扣分。这里只保留"明显错误"才报警。 */
 #define APP_CFG_EVAL_SQUAT_READY_TRUNK_MAX_DEG  (15.0f) /* [仅评分/提示用] 已不再作为相位迁移门槛 */
 #define APP_CFG_EVAL_SQUAT_VALGUS_RATIO         (0.28f) /* 膝偏移 / 髋宽 上限（原 0.18 太敏感） */
-#define APP_CFG_EVAL_SQUAT_RANGE_SHORT_MIN_DEG  (115.0f)/* BOTTOM 最小膝角 > 此值判幅度不足 */
+#define APP_CFG_EVAL_SQUAT_RANGE_SHORT_MIN_DEG  (115.0f)/* 没降到 BOTTOM 门槛(<115)就站回去 → 判幅度不足
+                                                  * 注意：与 APP_CFG_SQUAT_KNEE_BOTTOM_MAX_DEG 保持一致，
+                                                  * 否则会出现「不计数也不提示」的盲区（俯卧撑曾有过，
+                                                  * 见 APP_CFG_EVAL_PUSHUP_RANGE_SHORT_MIN_DEG 的说明）。
+                                                  * 唯一消费者是 pose_fsm_squat.c；规则层那条判定已移除。 */
 #define APP_CFG_EVAL_SQUAT_TRUNK_LEAN_MAX_DEG   (55.0f) /* 躯干过度前倾（原 45） */
 #define APP_CFG_EVAL_SQUAT_ASYMMETRY_MAX_DEG    (25.0f) /* 左右膝角差（原 15） */
 /* 俯卧撑（正面或侧向 45 度） */
 #define APP_CFG_EVAL_PUSHUP_COLLINEAR_MAX_DEG   (20.0f) /* 躯干共线偏差角上限（原 12） */
-#define APP_CFG_EVAL_PUSHUP_RANGE_SHORT_MIN_DEG (115.0f)/* BOTTOM 最小肘角 > 此值判下放不足 */
+/* 2026-11-26: 115 -> 110，与 APP_CFG_PUSHUP_ELBOW_BOTTOM_MAX_DEG (110) 对齐。
+ *
+ * 原来两个阈值不一致，留下一个 [110, 115) 的判定盲区：
+ *   肘角只降到 112° 时 → 不满足 <110 进不了 BOTTOM（不计次），
+ *   但 bottom_min=112 也不 >115（不报"幅度不足"）→ 做了个"差不多"的俯卧撑，
+ *   既不计数也不给任何提示，用户完全不知道被吃了一次。
+ * 对齐到 110 后盲区宽度为 0：没到 110 就站回去，一定会在 FSM 层被判幅度不足。
+ * 深蹲本来就是两个 115，无此问题。 */
+#define APP_CFG_EVAL_PUSHUP_RANGE_SHORT_MIN_DEG (110.0f)/* 没降到 BOTTOM 门槛(<110)就回顶 → 判下放不足 */
 #define APP_CFG_EVAL_PUSHUP_ARM_ABD_MAX_DEG     (85.0f) /* 肩肘连线与躯干夹角上限（原 70） */
 #define APP_CFG_EVAL_PUSHUP_ASYMMETRY_MAX_DEG   (25.0f) /* 左右肘角差（原 15） */
 /* 平板支撑（侧面优先，静态） */

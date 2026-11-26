@@ -90,10 +90,15 @@ static inline pose_error_t pose_rules_squat(const pose_features_t *f, int32_t ph
         f->knee_diff_deg > APP_CFG_EVAL_SQUAT_ASYMMETRY_MAX_DEG) {
         e |= POSE_ERR_ASYMMETRY;
     }
-    if (phase == POSE_PHASE_BOTTOM &&
-        bottom_min_knee_deg > APP_CFG_EVAL_SQUAT_RANGE_SHORT_MIN_DEG) {
-        e |= POSE_ERR_RANGE_SHORT;
-    }
+    /* 这里曾经有一条 RANGE_SHORT 判定：
+     *     if (phase == BOTTOM && bottom_min_knee_deg > RANGE_SHORT_MIN) ...
+     * 它永远不成立 —— 进入 BOTTOM 的前提就是膝角 < BOTTOM_MAX，而 BOTTOM_MAX
+     * 与 RANGE_SHORT_MIN 是同一个值(115)，所以进了 BOTTOM 时 bottom_min 必然 <=115。
+     * 「幅度不足」真正由 pose_fsm_squat.c 在「没蹲到位就站回去」的那一刻判定
+     * （那一刻 phase 还停在 DESCEND，规则层看不到），此处删除以免误导。
+     * 参数保留以便将来若两阈值分离时可复用。 */
+    (void)phase;
+    (void)bottom_min_knee_deg;
     return e;
 }
 
@@ -118,15 +123,15 @@ static inline pose_error_t pose_rules_pushup(const pose_features_t *f, int32_t p
         if (f->hip_side > 0) { e |= POSE_ERR_SAG; }
         else                 { e |= POSE_ERR_HIP_RAISE; }
     }
-    if (phase == POSE_PHASE_BOTTOM &&
-        bottom_min_elbow_deg > APP_CFG_EVAL_PUSHUP_RANGE_SHORT_MIN_DEG) {
-        e |= POSE_ERR_RANGE_SHORT;
-    }
     if (f->arm_abduction_deg > APP_CFG_EVAL_PUSHUP_ARM_ABD_MAX_DEG) { e |= POSE_ERR_ARM_ABDUCTION; }
     if (*single_side == 0u &&
         f->elbow_diff_deg > APP_CFG_EVAL_PUSHUP_ASYMMETRY_MAX_DEG) {
         e |= POSE_ERR_ASYMMETRY;
     }
+    /* 与深蹲同理：曾有的 RANGE_SHORT 判定恒不成立（进 BOTTOM 时 bottom_min 必然
+     * <= BOTTOM_MAX），真正判定在 pose_fsm_pushup.c 的「没下放到位就撑起来」那一刻。 */
+    (void)phase;
+    (void)bottom_min_elbow_deg;
     return e;
 }
 
