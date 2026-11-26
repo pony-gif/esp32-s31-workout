@@ -7,7 +7,7 @@ build_stale_*/
 managed_components/
 
 # ---- generated configuration (sdkconfig.defaults is tracked instead) ----
-sdkconfig.old
+
 
 # ---- debug logs, serial captures and scratch files ----
 log/

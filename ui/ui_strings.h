@@ -75,7 +75,7 @@
 /* 错误提示（pose_error_t 位掩码映射；顺序即优先级从高到低） */
 #define UI_STR_ERR_KEYPOINT_LOST  "关键点丢失"
 #define UI_STR_ERR_CAMERA_OFFSET  "机位偏移"
-#define UI_STR_ERR_KNEE_VALGUS    "膝内扣"
+#define UI_STR_ERR_KNEE_VALGUS    "注意膝盖"
 #define UI_STR_ERR_SAG            "塌腰"
 #define UI_STR_ERR_HIP_RAISE      "撅臀"
 #define UI_STR_ERR_TRUNK_LEAN     "躯干前倾"
@@ -85,8 +85,8 @@
 
 /* 俯卧撑/平板的方向提示文案。选哪一个由 ui_workout.c 依据
  * APP_CFG_POSE_ROT90_CLOCKWISE 决定（顺时针=头朝左，逆时针=头朝右）。 */
-#define UI_STR_DIR_HEAD_LEFT      "<<头向左侧卧<<"
-#define UI_STR_DIR_HEAD_RIGHT     ">>头向右侧卧>>"
+#define UI_STR_DIR_HEAD_LEFT      ">>头向右侧卧>>"
+#define UI_STR_DIR_HEAD_RIGHT     "<<头向左侧卧<<"
 
 /* 页面 C · 训练结果（大标题保留英文） */
 #define UI_STR_RESULT_TITLE       "result"
